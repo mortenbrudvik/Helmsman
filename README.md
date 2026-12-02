@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/helmsman-icon.svg" alt="Helmsman icon: a brass ship's wheel on a navy disc" width="128" height="128">
+</p>
+
 # Helmsman
 
 [![Build](https://github.com/mortenbrudvik/Helmsman/actions/workflows/build.yml/badge.svg)](https://github.com/mortenbrudvik/Helmsman/actions/workflows/build.yml)
