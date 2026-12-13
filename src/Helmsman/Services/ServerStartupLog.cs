@@ -35,9 +35,9 @@ public sealed class ServerStartupLog(
         if (!DpiAwarenessNames.GivesPhysicalPixels(awareness))
         {
             logger?.LogWarning(
-                "The DPI awareness in force is {DpiAwareness}, not the PerMonitorV2 the app manifest declares: window, element " +
-                "and click coordinates can be scaled on monitors above 100%. Start the server exe itself, not through a host that " +
-                "sets another awareness",
+                "The DPI awareness in force is {DpiAwareness}, not PerMonitorV2: window, element and click coordinates can be " +
+                "scaled on monitors above 100%. The process must declare PerMonitorV2 in its app manifest (helmsman.exe does; an " +
+                "app that hosts the engine must too) and must not be started through a host that sets another awareness",
                 awareness);
         }
 

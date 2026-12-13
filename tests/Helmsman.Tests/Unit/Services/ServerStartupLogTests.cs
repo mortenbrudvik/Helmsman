@@ -112,6 +112,20 @@ public class ServerStartupLogTests
     }
 
     [Fact]
+    public async Task StartAsync_AnotherAwareness_TellsTheExeAndAnEmbeddingAppToDeclarePerMonitorV2()
+    {
+        _system.Setup(s => s.GetDpiAwareness()).Returns(DpiAwareness.System);
+
+        await StartAsync();
+
+        var warning = _logger.Entries.Should().ContainSingle(e => e.Level == LogLevel.Warning).Subject.Message;
+        warning.Should().Contain("must declare PerMonitorV2 in its app manifest")
+            .And.Contain("helmsman.exe does")
+            .And.Contain("app that hosts the engine must too")
+            .And.NotContain("Start the server exe itself");
+    }
+
+    [Fact]
     public async Task StartAsync_LogsTheToolsetsAndHowManyToolsAreServed()
     {
         // Arrange

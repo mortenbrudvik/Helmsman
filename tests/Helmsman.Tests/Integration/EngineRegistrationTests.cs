@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Server;
@@ -67,12 +68,30 @@ public class EngineRegistrationTests : IDisposable
         var expected = Path.Combine(_root, "audit");
 
         log.Folder.Should().Be(expected);
+        var before = DateTime.Now;
         var call = log.Begin("get_monitors", new Dictionary<string, System.Text.Json.JsonElement>(), "1");
         await log.EndAsync(call, null, AuditOutcome.Ok);
+        var after = DateTime.Now;
 
-        var file = Path.Combine(expected, $"{DateTime.Now:yyyy-MM-dd}.jsonl");
-        File.Exists(file).Should().BeTrue("the entry lands in the given folder");
-        Directory.GetFiles(expected, "*.jsonl").Should().OnlyContain(f => Path.GetFileName(f) == Path.GetFileName(file));
+        // The local day the call started, named as AuditLog names it (invariant culture); either side of a midnight it spans
+        var days = new[] { before, after }
+            .Select(time => time.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".jsonl")
+            .Distinct()
+            .ToList();
+        var file = Directory.GetFiles(expected, "*.jsonl").Should().ContainSingle("the entry lands in the given folder").Subject;
+        days.Should().Contain(Path.GetFileName(file));
+    }
+
+    [Fact]
+    public void AddHelmsmanEngine_ResolvedHostGuard_RunsInOwnProcessMode()
+    {
+        using var provider = BuildEngine();
+
+        var guard = provider.GetRequiredService<IHostGuard>();
+
+        guard.Host.Ancestors.Should().BeEmpty("own-process mode records no ancestors");
+        guard.Host.StartupForegroundWindow.Should().BeNull("own-process mode records no window in front at start");
+        guard.IsHostProcess(Environment.ProcessId).Should().BeTrue();
     }
 
     [Fact]

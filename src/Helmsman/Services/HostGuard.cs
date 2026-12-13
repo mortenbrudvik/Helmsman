@@ -165,22 +165,15 @@ public sealed class HostGuard : IHostGuard
     public bool IsHostWindow(nint hWnd) =>
         _ownProcessOnly ? IsOwnProcessWindow(hWnd) : Match(hWnd) != HostWindowMatch.None;
 
-    /// <summary>OwnProcessOnly: the window's root owner belongs to this process.</summary>
-    private bool IsOwnProcessWindow(nint hWnd)
-    {
-        if (hWnd == nint.Zero)
-        {
-            return false;
-        }
-
-        var root = WindowOwnerChain.TopOwner(_windows, hWnd);
-        if (root == nint.Zero)
-        {
-            root = hWnd;
-        }
-
-        return (int)_windows.GetWindowThreadProcessId(root) == Environment.ProcessId;
-    }
+    /// <summary>
+    /// OwnProcessOnly: the window, or a window that owns it up to its root owner, belongs to this process. So the embedding
+    /// app's own window counts even when another app's window owns it (an overlay kept above the app it points at), and
+    /// another app's popup owned by an own window counts too (fail safe), as in <see cref="Match"/>.
+    /// </summary>
+    private bool IsOwnProcessWindow(nint hWnd) =>
+        hWnd != nint.Zero &&
+        WindowOwnerChain.SelfAndOwners(_windows, hWnd)
+            .Any(candidate => (int)_windows.GetWindowThreadProcessId(candidate) == Environment.ProcessId);
 
     /// <summary>OwnProcessOnly: the own process, with no ancestors, console or startup foreground window.</summary>
     private HostSnapshot RecordOwnProcess() => new(

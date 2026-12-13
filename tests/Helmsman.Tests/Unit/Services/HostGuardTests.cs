@@ -749,6 +749,8 @@ public class HostGuardTests
     // The embedding app's own window, owned popup and the server's pid
     private static readonly nint OwnWindow = 0x500;
     private static readonly nint OwnPopup = 0x510;
+    private static readonly nint OwnOverlay = 0x520;   // the embedding app's window, owned by another app's window
+    private static readonly nint ForeignPopup = 0x530; // another app's popup, owned by the embedding app's window
 
     private HostGuard CreateOwnProcessSut()
     {
@@ -776,6 +778,38 @@ public class HostGuardTests
         sut.IsHostWindow(OwnWindow).Should().BeTrue();
         sut.IsHostWindow(OwnPopup).Should().BeTrue();
         sut.IsHostWindow(TerminalWindow).Should().BeFalse();
+    }
+
+    [Fact]
+    public void OwnProcessOnly_OwnWindowOwnedByAnotherProcessesWindow_IsAHostWindow()
+    {
+        // An overlay of the embedding app kept above the app it points at: its root owner is the other app's window
+        Window(OwnOverlay, ServerPid, rootOwner: OtherWindow);
+        var sut = CreateOwnProcessSut();
+
+        sut.IsHostWindow(OwnOverlay).Should().BeTrue();
+        sut.IsHostWindow(OtherWindow).Should().BeFalse("the walk goes up only: owning an own window does not make it the host's");
+    }
+
+    [Fact]
+    public void OwnProcessOnly_AnotherProcessesWindowOwnedByAnOwnWindow_IsAHostWindow_ViaItsRootOwner()
+    {
+        Window(ForeignPopup, OtherPid, rootOwner: OwnWindow);
+        var sut = CreateOwnProcessSut();
+
+        sut.IsHostWindow(ForeignPopup).Should().BeTrue("fail safe: its root owner is the embedding app's window");
+    }
+
+    [Fact]
+    public void OwnProcessOnly_OwnWindowOwnedByAnotherProcessesWindowWithoutWsPopup_IsAHostWindow()
+    {
+        // A WPF window whose Owner is set to the other app's window: owned through GW_OWNER only
+        Window(OwnOverlay, ServerPid);
+        _windows.Setup(w => w.GetWindow(OwnOverlay, GwOwner)).Returns(OtherWindow);
+        var sut = CreateOwnProcessSut();
+
+        sut.IsHostWindow(OwnOverlay).Should().BeTrue();
+        sut.IsHostWindow(OtherWindow).Should().BeFalse();
     }
 
     [Fact]

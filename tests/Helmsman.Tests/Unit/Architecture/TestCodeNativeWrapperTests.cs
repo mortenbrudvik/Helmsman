@@ -221,6 +221,8 @@ public class TestCodeNativeWrapperTests
             "starts a record for an invented call: the window and process reads of its empty arguments find nothing",
         [("Helmsman.Tests.Integration.EngineRegistrationTests", "IAuditLog.EndAsync")] =
             "appends one line to the test's own temporary folder; no tool runs",
+        [("Helmsman.Tests.Integration.EngineRegistrationTests", "IHostGuard.IsHostProcess")] =
+            "asks the own-process guard whether the test's own process is the host: it compares the process id and reads nothing",
         [("Helmsman.Tests.Integration.DependencyInjectionTests", "ILayoutService.GetAllPresets")] =
             "lists the layout presets of the test's own temporary folder",
         [("Helmsman.Tests.Integration.DependencyInjectionTests", "ICdpService.GetPageTargetsAsync")] =
