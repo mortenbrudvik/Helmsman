@@ -19,6 +19,14 @@ public static class EngineRegistration
     /// (<see cref="HostGuardMode.OwnProcessOnly"/>) and the audit log (and optionally the layouts) in the app's folders.
     /// The tools can be served by the app's own in-process MCP server with <c>AddHelmsmanTools</c>.
     /// </summary>
+    /// <remarks>
+    /// The pause hotkey, the pause shared with the other engines on the desktop and the release of held input on exit start
+    /// in the engine's hosted services: run them in a started Generic Host (<c>StartAsync</c> or <c>RunAsync</c>), or start
+    /// every registered <c>IHostedService</c> yourself; a provider that is only built leaves them off. The audit log, the input
+    /// gate around tools that change which window is in front, the refusal of undeclared arguments and the error reporting are
+    /// MCP call filters: they apply to tool calls made through an MCP server built with <c>AddHelmsmanTools</c> (an in-process
+    /// server counts), not to tool classes or services called directly.
+    /// </remarks>
     public static IServiceCollection AddHelmsmanEngine(this IServiceCollection services, HelmsmanEngineOptions options)
     {
         ArgumentNullException.ThrowIfNull(services);

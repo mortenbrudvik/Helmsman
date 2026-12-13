@@ -446,7 +446,13 @@ The tools, services and guards also ship as the NuGet package `Helmsman.Engine`,
 services.AddHelmsmanEngine(new HelmsmanEngineOptions(auditFolder));
 ```
 
-An embedded engine treats only its own process as the host (the host guard protects your app's windows, not the terminal of an agent), keeps its own audit log in `auditFolder`, and honours the shared pause hotkey (Ctrl+Alt+Shift+Pause) like every Helmsman engine. `AddHelmsmanTools` stays public, so the app can serve the tools on its own in-process MCP server. `scripts/Pack-Engine.ps1` packs the package into a local feed and `scripts/Test-EnginePackage.ps1` smoke-tests a consumer against it.
+An embedded engine treats only its own process as the host (the host guard protects your app's windows, also those another app's window owns, not the terminal of an agent), and honours the shared pause hotkey (Ctrl+Alt+Shift+Pause) like every Helmsman engine. `AddHelmsmanTools` stays public, so the app can serve the tools on its own in-process MCP server. Three conditions apply:
+
+- **Run the engine's hosted services.** The pause hotkey, sharing the pause with the other Helmsman engines on the desktop, and releasing held input on exit start in the engine's hosted services, not when the container is built. Register the engine on a Generic Host and start it (`Host.CreateApplicationBuilder()`, then `StartAsync` or `RunAsync`), or start every registered `IHostedService` yourself. With only `BuildServiceProvider()`, none of them is on and nothing logs it.
+- **Call the tools through an MCP server for the audit log.** The audit log in `auditFolder` is written by an MCP call filter, as are the input gate around tools that change which window is in front, the refusal of undeclared arguments and the error reporting. They apply to tool calls made through an MCP server built with `AddHelmsmanTools` (an in-process server counts). Calling a tool class or a service directly bypasses them; input itself still goes through the input session and its gate.
+- **Declare PerMonitorV2.** Coordinates are physical pixels only when the process is per-monitor v2 DPI aware: `helmsman.exe` declares it in its app manifest, and an embedding app must declare `PerMonitorV2` in its own manifest too, or coordinates are scaled on monitors above 100%.
+
+`scripts/Pack-Engine.ps1` packs the package into a local feed and `scripts/Test-EnginePackage.ps1` smoke-tests a consumer against it.
 
 ## Building
 

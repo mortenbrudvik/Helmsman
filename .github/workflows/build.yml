@@ -127,8 +127,8 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path ./release/* -DestinationPath "helmsman-$env:GITHUB_REF_NAME-win-x64.zip"
 
-      # SHA256SUMS.txt holds a "<sha-256>  <name>" line for the zip and for each file in it (helmsman.exe and
-      # its .pdb), as sha256sum -c reads them: lower-case hex, two spaces, LF line endings, UTF-8 without a BOM.
+      # SHA256SUMS.txt holds a "<sha-256>  <name>" line for the zip and for each file in it (helmsman.exe, its .pdb
+      # and Helmsman.Engine.pdb), as sha256sum -c reads them: lower-case hex, two spaces, LF line endings, UTF-8 without a BOM.
       # WriteAllText writes exactly that; Out-File, Set-Content and > would not on every PowerShell version.
       # The lines also go to the log and, through checksums-notes.md, to the top of the release notes.
       - name: Compute checksums
