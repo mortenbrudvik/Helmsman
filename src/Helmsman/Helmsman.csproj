@@ -1,18 +1,17 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+  <!--
+    The engine: every tool, service and wrapper of the server, as a library another app can host in-process. The
+    server exe, helmsman.exe, is src/Helmsman.Server: its entry point and its app manifest.
+  -->
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
+    <OutputType>Library</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>Helmsman</RootNamespace>
-    <AssemblyName>helmsman</AssemblyName>
+    <AssemblyName>Helmsman.Engine</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <PublishSingleFile>true</PublishSingleFile>
-    <SelfContained>false</SelfContained>
-    <!-- Declares per-monitor v2 DPI awareness (see the file); the SDK also copies it into the apphost exe -->
-    <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
   <!--

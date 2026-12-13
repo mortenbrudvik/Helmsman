@@ -382,7 +382,7 @@ public class ToolsetContractTests
     [Fact]
     public void TheServer_ReadsTheToolsetsFromItsEnvironment_BeforeTheToolRegistrations()
     {
-        var program = Snapshots.ReadNormalized(RepositoryFiles.PathOf("src", "Helmsman", "Program.cs"))!;
+        var program = Snapshots.ReadNormalized(RepositoryFiles.PathOf("src", "Helmsman.Server", "Program.cs"))!;
 
         program.Should().Contain("var toolsets = ToolsetSelection.FromEnvironment();").And.Contain(".AddHelmsmanTools(toolsets)");
         program.IndexOf("ToolsetSelection.FromEnvironment()", StringComparison.Ordinal)

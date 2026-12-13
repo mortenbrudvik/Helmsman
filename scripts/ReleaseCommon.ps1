@@ -10,7 +10,8 @@ $script:Utf8NoBom = New-Object System.Text.UTF8Encoding $false
 # to the repository root. Publish-Plugin.ps1 refuses to build while any of them has uncommitted
 # changes, and Test-PluginBinary.ps1 reports the exe as stale when any of them changed after the
 # commit the exe was built from.
-#   src     the project and its sources
+#   src     the projects and their sources: the engine library (src/Helmsman/Helmsman.csproj) and the
+#           server exe around it (src/Helmsman.Server/Helmsman.Server.csproj, Program.cs and app.manifest)
 #   config  the sample layout presets the project embeds (config/layouts/*.json, see the
 #           EmbeddedResource item in src/Helmsman/Helmsman.csproj)
 #   others  files MSBuild, NuGet and the .NET SDK read from the repository root. Files that do not
@@ -18,7 +19,7 @@ $script:Utf8NoBom = New-Object System.Text.UTF8Encoding $false
 # Directory.Build.props is a build input as well, but Set-Version.ps1 changes its <Version> on purpose
 # right before publishing, so it is checked separately with the <Version> line ignored (the version
 # itself is compared with the exe's ProductVersion). When the project starts to read another file from
-# outside src/, add it here; ReleaseBuildInputsTests checks the csproj and the root files against this list.
+# outside src/, add it here; ReleaseBuildInputsTests checks both csproj files and the root files against this list.
 $script:BuildInputPaths = @(
     'src',
     'config',
@@ -96,7 +97,7 @@ function Get-ExeBuildInfo([string]$ExePath) {
     }
 }
 
-# Whether an exe carries the app manifest's per-monitor v2 DPI awareness (src/Helmsman/app.manifest):
+# Whether an exe carries the app manifest's per-monitor v2 DPI awareness (src/Helmsman.Server/app.manifest):
 # the manifest is a UTF-8 Win32 resource of the apphost, which the single-file bundle is, so its bytes are searched.
 # Reads the file only; it never runs the exe.
 function Test-ExeDpiManifest([string]$ExePath) {
@@ -238,7 +239,7 @@ function Get-PluginBinaryProblems([string]$Root, [string]$ExePath, [string]$Tag)
     }
 
     if (-not (Test-ExeDpiManifest $ExePath)) {
-        $problems.Add("$exeLabel carries no PerMonitorV2 dpiAwareness manifest (src/Helmsman/app.manifest), so Windows can scale its coordinates. $republish")
+        $problems.Add("$exeLabel carries no PerMonitorV2 dpiAwareness manifest (src/Helmsman.Server/app.manifest), so Windows can scale its coordinates. $republish")
     }
 
     if (-not $build.CommitSha) {

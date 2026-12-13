@@ -35,7 +35,7 @@ jobs:
 
       - name: Publish
         run: |
-          dotnet publish src/Helmsman/Helmsman.csproj `
+          dotnet publish src/Helmsman.Server/Helmsman.Server.csproj `
             --configuration Release `
             --runtime win-x64 `
             --self-contained false `

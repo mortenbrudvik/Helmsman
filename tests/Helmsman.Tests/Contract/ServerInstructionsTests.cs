@@ -125,7 +125,7 @@ public partial class ServerInstructionsTests
     [Fact]
     public void TheServer_ConfiguresItsIdentityAndInstructions()
     {
-        var program = Snapshots.ReadNormalized(RepositoryFiles.PathOf("src", "Helmsman", "Program.cs"))!;
+        var program = Snapshots.ReadNormalized(RepositoryFiles.PathOf("src", "Helmsman.Server", "Program.cs"))!;
 
         program.Should().Contain("AddMcpServer(ServerIdentity.Configure)");
     }

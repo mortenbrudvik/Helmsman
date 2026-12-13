@@ -1757,6 +1757,8 @@ public static class TestDataFactory
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Helmsman\Helmsman.csproj" />
+    <!-- The server exe: helmsman.exe for AppManifestTests, Program for the architecture tests -->
+    <ProjectReference Include="..\..\src\Helmsman.Server\Helmsman.Server.csproj" />
     <!-- The desktop test gate, shared with Helmsman.E2ETests -->
     <ProjectReference Include="..\Helmsman.Tests.Infrastructure\Helmsman.Tests.Infrastructure.csproj" />
   </ItemGroup>

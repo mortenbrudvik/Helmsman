@@ -30,18 +30,16 @@ public class NativeCallGuardTests
         BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
         BindingFlags.Static | BindingFlags.DeclaredOnly;
 
-    private static readonly Assembly ServerAssembly = typeof(WindowService).Assembly;
-
     /// <summary>
-    /// The server's own types. CI collects code coverage, and Coverlet injects its tracker types
-    /// (namespace Coverlet.Core.Instrumentation, which create a named Mutex) into the server assembly;
-    /// they are not server code, so the guards leave them out.
+    /// The server's own types, the engine's and the exe's (<see cref="ServerAssemblies"/>). CI collects code coverage, and
+    /// Coverlet injects its tracker types (namespace Coverlet.Core.Instrumentation, which create a named Mutex) into the server
+    /// assemblies; they are not server code, so the guards leave them out.
     /// </summary>
     private static IEnumerable<Type> ServerTypes() =>
-        ServerAssembly.GetTypes().Where(t => t.Namespace?.StartsWith("Coverlet.", StringComparison.Ordinal) != true);
+        ServerAssemblies.Types.Where(t => t.Namespace?.StartsWith("Coverlet.", StringComparison.Ordinal) != true);
 
     private static readonly Type NativeMethodsType =
-        ServerAssembly.GetType("Helmsman.Native.NativeMethods", throwOnError: true)!;
+        ServerAssemblies.Engine.GetType("Helmsman.Native.NativeMethods", throwOnError: true)!;
 
     private static readonly HashSet<string> WindowChangingUser32Methods = new(StringComparer.Ordinal)
     {
@@ -351,7 +349,7 @@ public class NativeCallGuardTests
                 }
                 else if (callee.DeclaringType is { } declaring &&
                          (OutermostType(declaring) == startOwner ||
-                          (declaring.Assembly == ServerAssembly && declaring.Namespace == NativeMethodsType.Namespace &&
+                          (declaring.Assembly == ServerAssemblies.Engine && declaring.Namespace == NativeMethodsType.Namespace &&
                            OutermostType(declaring) != NativeMethodsType)))
                 {
                     pending.Enqueue(callee);
@@ -953,12 +951,12 @@ public class NativeCallGuardTests
     ];
 
     /// <summary>
-    /// A type of the WinRT projection: generated into the server assembly (Windows.*, its ABI.* marshalers and the WinRT
+    /// A type of the WinRT projection: generated into the engine assembly (Windows.*, its ABI.* marshalers and the WinRT
     /// helpers CsWinRT adds), or CsWinRT's runtime (WinRT.Runtime).
     /// </summary>
     private static bool IsWinRtProjectionType(Type? type) =>
         type != null &&
-        ((type.Assembly == ServerAssembly && OutermostType(type).Namespace is { } ns &&
+        ((type.Assembly == ServerAssemblies.Engine && OutermostType(type).Namespace is { } ns &&
           (ns.StartsWith("Windows.", StringComparison.Ordinal) || ns.StartsWith("ABI.", StringComparison.Ordinal) ||
            ns == "WinRT" || ns.StartsWith("WinRT.", StringComparison.Ordinal))) ||
          type.Assembly.GetName().Name == "WinRT.Runtime");

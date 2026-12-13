@@ -15,8 +15,6 @@ namespace Helmsman.Tests.Unit.Architecture;
 /// </summary>
 public sealed partial class SettingNamesArchitectureTests
 {
-    private static readonly Assembly ServerAssembly = typeof(SettingNames).Assembly;
-
     /// <summary>The types that may read an environment variable by name, with the names they may read (null: any).</summary>
     private static readonly Dictionary<Type, string[]?> AllowedReaders = new()
     {
@@ -30,7 +28,7 @@ public sealed partial class SettingNamesArchitectureTests
     private static partial Regex HelmsmanName();
 
     private static IEnumerable<Type> ServerTypes() =>
-        ServerAssembly.GetTypes()
+        ServerAssemblies.Types
             .Where(t => t.DeclaringType == null)
             .Where(t => t.Namespace?.StartsWith("Coverlet.", StringComparison.Ordinal) != true);
 

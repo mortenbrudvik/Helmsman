@@ -18,8 +18,6 @@ namespace Helmsman.Tests.Unit.Architecture;
 /// </summary>
 public class ManagedDesktopApiTests
 {
-    private static readonly Assembly ServerAssembly = typeof(NativeWindowWrapper).Assembly;
-
     /// <summary>
     /// The managed APIs, by declaring type's full name, base type, namespace or assembly, that would act on the desktop or call
     /// native code unseen. A use is named by the first entry it matches, so the specific entries come before the broad ones.
@@ -145,11 +143,11 @@ public class ManagedDesktopApiTests
     }
 
     /// <summary>
-    /// The server's own code: its Helmsman namespaces and Program.cs's top-level statements; not the generated WinRT
-    /// projection, Coverlet's trackers or the compiler's own helper types.
+    /// The server's own code (<see cref="ServerAssemblies"/>): its Helmsman namespaces and Program.cs's top-level statements;
+    /// not the generated WinRT projection, Coverlet's trackers or the compiler's own helper types.
     /// </summary>
     private static IEnumerable<MethodBase> ServerCode() =>
-        ServerAssembly.GetTypes()
+        ServerAssemblies.Types
             .Where(t => t.Namespace?.StartsWith("Helmsman", StringComparison.Ordinal) == true ||
                         (IlCalls.OutermostType(t) is { Namespace: null } outer && !outer.Name.StartsWith('<')))
             .SelectMany(t => t.GetMethods(IlCalls.DeclaredMembers).Cast<MethodBase>().Concat(t.GetConstructors(IlCalls.DeclaredMembers)));

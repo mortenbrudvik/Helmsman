@@ -27,6 +27,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Helmsman\Helmsman.csproj" />
+    <!--
+      The server exe: AppManifestTests reads the bytes of helmsman.exe in the test output, and the architecture tests
+      scan Program.cs's top-level statements (assembly helmsman) with the engine
+    -->
+    <ProjectReference Include="..\..\src\Helmsman.Server\Helmsman.Server.csproj" />
     <!-- The desktop test gate, shared with Helmsman.E2ETests -->
     <ProjectReference Include="..\Helmsman.Tests.Infrastructure\Helmsman.Tests.Infrastructure.csproj" />
   </ItemGroup>

@@ -15,12 +15,12 @@ public class AppManifestTests
     private static readonly XNamespace WindowsSettings2005 = "http://schemas.microsoft.com/SMI/2005/WindowsSettings";
     private static readonly XNamespace WindowsSettings2016 = "http://schemas.microsoft.com/SMI/2016/WindowsSettings";
 
-    private static string ProjectDirectory => RepositoryFiles.PathOf("src", "Helmsman");
+    private static string ProjectDirectory => RepositoryFiles.PathOf("src", "Helmsman.Server");
 
     [Fact]
     public void TheProject_EmbedsItsAppManifest()
     {
-        var project = XDocument.Load(Path.Combine(ProjectDirectory, "Helmsman.csproj"));
+        var project = XDocument.Load(Path.Combine(ProjectDirectory, "Helmsman.Server.csproj"));
 
         project.Descendants("ApplicationManifest").Select(e => e.Value.Trim()).Should().Equal(["app.manifest"]);
         File.Exists(Path.Combine(ProjectDirectory, "app.manifest")).Should().BeTrue();

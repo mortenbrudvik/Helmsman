@@ -45,8 +45,6 @@ public class NamespaceDependencyTests
     private const string ConstantSuffix = " (constant)";
     private const string Unknown = "(no layer)";
 
-    private static readonly Assembly ServerAssembly = typeof(NativeWindowWrapper).Assembly;
-
     /// <summary>The baseline of today's violations, relative to the repository root.</summary>
     private static readonly string[] BaselineRelativePath =
         ["tests", "Helmsman.Tests", "Unit", "Architecture", "NamespaceDependencyBaseline.txt"];
@@ -264,12 +262,12 @@ public class NamespaceDependencyTests
         Layers.Select(l => l.Name).Should().OnlyHaveUniqueItems();
         foreach (var (name, (layer, _)) in TypeLayers)
         {
-            ServerAssembly.GetType(name).Should().NotBeNull("the override {0} must name a server type", name);
+            ServerAssemblies.TypeNamed(name).Should().NotBeNull("the override {0} must name a server type", name);
             Layers.Select(l => l.Name).Should().Contain(layer);
         }
 
         // Every type of the server's own code has a layer: a new namespace fails until it is added to Layers
-        var unplaced = ServerAssembly.GetTypes()
+        var unplaced = ServerAssemblies.Types
             .Where(t => LayerOf(t) == Unknown)
             .Select(t => $"{IlCalls.OutermostType(t).Namespace ?? "(global)"}: {IlCalls.OutermostType(t).FullName}")
             .Distinct()
@@ -278,7 +276,7 @@ public class NamespaceDependencyTests
         unplaced.Should().BeEmpty(
             "every server type belongs to exactly one layer by its namespace; add a new namespace to NamespaceDependencyTests.Layers " +
             "(with what it may use), or to GeneratedNamespaces if the compiler or a generator writes it");
-        ServerAssembly.GetTypes().Count(t => LayerOf(t) is { } layer && layer != Unknown).Should().BeGreaterThan(1000);
+        ServerAssemblies.Types.Count(t => LayerOf(t) is { } layer && layer != Unknown).Should().BeGreaterThan(1000);
     }
 
     [Fact]
@@ -325,7 +323,7 @@ public class NamespaceDependencyTests
     {
         // Arrange - the sample stands in for a Models type, which may use no other layer and not the MCP SDK
         var outer = IlCalls.OutermostType(target);
-        var expectedRule = target.Assembly == ServerAssembly ? $"Models -> {LayerOf(target)}" : $"Models -> {McpSdk}";
+        var expectedRule = ServerAssemblies.Defines(target) ? $"Models -> {LayerOf(target)}" : $"Models -> {McpSdk}";
 
         // Act
         var dependencies = TypeDependencies.Of(sample);
@@ -333,7 +331,7 @@ public class NamespaceDependencyTests
 
         // Assert
         dependencies.Should().Contain(target.IsGenericType ? target.GetGenericTypeDefinition() : target);
-        violations.Should().Contain(new Violation(expectedRule, DisplayName(sample), DisplayName(target.Assembly == ServerAssembly ? outer : target)));
+        violations.Should().Contain(new Violation(expectedRule, DisplayName(sample), DisplayName(ServerAssemblies.Defines(target) ? outer : target)));
     }
 
     [Fact]
@@ -397,7 +395,7 @@ public class NamespaceDependencyTests
         var allowedTargets = ServerDependencies.Value
             .Where(owner => LayerOf(owner.Key) != "Host")
             .SelectMany(owner => owner.Value
-                .Where(d => d.Assembly == ServerAssembly)
+                .Where(ServerAssemblies.Defines)
                 .Select(d => (From: LayerOf(owner.Key)!, To: LayerOf(d))))
             .Where(edge => edge.To is not null && edge.To != Unknown && LayerNamed(edge.From).MayUse.Contains(edge.To))
             .Select(edge => edge.To!)
@@ -406,10 +404,10 @@ public class NamespaceDependencyTests
 
         // Host is no layer's to use; the composition root itself reaches the layers it wires. Prompts and Resources are wired
         // through Infrastructure.ResourcesAndPrompts today (a baseline line), so they are not required here
-        var program = ServerAssembly.GetType("Program");
+        var program = ServerAssemblies.Exe.GetType("Program");
         program.Should().NotBeNull();
         TypeDependencies.Of(typeof(ServiceRegistration)).Concat(TypeDependencies.Of(program!))
-            .Where(d => d.Assembly == ServerAssembly)
+            .Where(ServerAssemblies.Defines)
             .Select(LayerOf)
             .Should().Contain(["Host", "Models", "Services.Interfaces", "Native", "Services", "Infrastructure", "Tools"]);
 
@@ -441,7 +439,7 @@ public class NamespaceDependencyTests
 
     /// <summary>The outermost types of the server's own code, each with a layer.</summary>
     private static IEnumerable<Type> ServerTypes() =>
-        ServerAssembly.GetTypes().Where(t => !t.IsNested && LayerOf(t) is { } layer && layer != Unknown);
+        ServerAssemblies.Types.Where(t => !t.IsNested && LayerOf(t) is { } layer && layer != Unknown);
 
     private static List<Violation> FindViolations() =>
         ServerDependencies.Value
@@ -456,7 +454,7 @@ public class NamespaceDependencyTests
         var layer = LayerNamed(ownerLayer);
         foreach (var dependency in dependencies ?? TypeDependencies.Of(owner))
         {
-            if (dependency.Assembly == ServerAssembly)
+            if (ServerAssemblies.Defines(dependency))
             {
                 var target = LayerOf(dependency);
                 if (target is not null && target != Unknown && target != ownerLayer && !layer.MayUse.Contains(target))
@@ -488,11 +486,12 @@ public class NamespaceDependencyTests
     /// </summary>
     private static IEnumerable<Violation> ConstantViolations()
     {
-        var root = RepositoryFiles.PathOf("src", "Helmsman");
+        // Every project under src (the engine, src/Helmsman, and the server exe, src/Helmsman.Server), without their build output
+        var root = RepositoryFiles.PathOf("src");
         return Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
             .Select(file => Path.GetRelativePath(root, file).Replace('\\', '/'))
-            .Where(relative => !relative.StartsWith("obj/", StringComparison.Ordinal) && !relative.StartsWith("bin/", StringComparison.Ordinal))
-            .SelectMany(relative => ConstantViolationsIn($"src/Helmsman/{relative}", File.ReadAllText(Path.Combine(root, relative))));
+            .Where(relative => relative.Split('/') is [_, var folder, ..] && folder is not ("obj" or "bin"))
+            .SelectMany(relative => ConstantViolationsIn($"src/{relative}", File.ReadAllText(Path.Combine(root, relative))));
     }
 
     /// <summary>
@@ -529,7 +528,7 @@ public class NamespaceDependencyTests
 
     /// <summary>The const fields of the server's types (not enum members), by (the type's simple name, the constant's name).</summary>
     private static readonly Lazy<ILookup<(string Type, string Name), Type>> ServerConstants = new(() =>
-        ServerAssembly.GetTypes()
+        ServerAssemblies.Types
             .Where(t => !t.IsEnum && LayerOf(t) is { } layer && layer != Unknown)
             .SelectMany(t => t.GetFields(IlCalls.DeclaredMembers).Where(f => f.IsLiteral).Select(f => (Type: t, Field: f)))
             .ToLookup(c => (Regex.Replace(c.Type.Name, @"`\d+$", string.Empty), c.Field.Name), c => c.Type));

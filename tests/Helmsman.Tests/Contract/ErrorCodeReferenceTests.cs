@@ -171,10 +171,10 @@ public class ErrorCodeReferenceTests
                Regex.IsMatch(source, $@"(?<![\w.""]){member}(?![\w""])");
     }
 
-    /// <summary>The server's C# sources, without comment lines (XML docs mention codes in prose).</summary>
+    /// <summary>The server's C# sources (the engine's and the exe's), without comment lines (XML docs mention codes in prose).</summary>
     private static List<(string Path, string Text)> ServerSources()
     {
-        var root = RepositoryFiles.PathOf("src", "Helmsman");
+        var root = RepositoryFiles.PathOf("src");
         var separator = Path.DirectorySeparatorChar;
 
         var sources = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)

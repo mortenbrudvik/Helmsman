@@ -22,17 +22,21 @@ public class ReleaseBuildInputsTests
     }
 
     [Fact]
-    public void EveryItemTheProjectIncludesFromOutsideSrc_IsABuildInput()
+    public void EveryItemTheProjectsIncludeFromOutsideSrc_IsABuildInput()
     {
-        // Arrange - e.g. <EmbeddedResource Include="..\..\config\layouts\*.json" />
-        var projectPath = RepositoryFiles.PathOf("src", "Helmsman", "Helmsman.csproj");
-        var projectDirectory = Path.GetDirectoryName(projectPath)!;
+        // Arrange - e.g. <EmbeddedResource Include="..\..\config\layouts\*.json" />, in the engine (src/Helmsman) or the
+        // server exe (src/Helmsman.Server), which both go into the exe
+        string[] projectPaths =
+        [
+            RepositoryFiles.PathOf("src", "Helmsman", "Helmsman.csproj"),
+            RepositoryFiles.PathOf("src", "Helmsman.Server", "Helmsman.Server.csproj"),
+        ];
         var buildInputs = ReadBuildInputPaths();
 
-        var outsideSrc = XDocument.Load(projectPath).Descendants()
-            .Select(element => element.Attribute("Include")?.Value)
-            .Where(include => include != null && (include.Contains('\\') || include.Contains('/')))
-            .Select(include => ToRepositoryPath(Path.Combine(projectDirectory, include!)))
+        var outsideSrc = projectPaths.SelectMany(projectPath => XDocument.Load(projectPath).Descendants()
+                .Select(element => element.Attribute("Include")?.Value)
+                .Where(include => include != null && (include.Contains('\\') || include.Contains('/')))
+                .Select(include => ToRepositoryPath(Path.Combine(Path.GetDirectoryName(projectPath)!, include!))))
             .Where(path => !path.StartsWith("src/", StringComparison.OrdinalIgnoreCase))
             .ToList();
 

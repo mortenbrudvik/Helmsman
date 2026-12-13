@@ -192,7 +192,7 @@ Then restart Claude Desktop.
 ```bash
 git clone https://github.com/mortenbrudvik/Helmsman.git
 cd Helmsman
-dotnet publish src/Helmsman -c Release -o ./publish
+dotnet publish src/Helmsman.Server -c Release -o ./publish
 ```
 
 This produces `publish/helmsman.exe`, a framework-dependent single-file exe of about 8 MB that needs the
@@ -448,7 +448,7 @@ dotnet build
 dotnet test
 
 # Publish the exe (framework-dependent single file, needs the .NET 10 Desktop Runtime)
-dotnet publish src/Helmsman -c Release -o ./publish
+dotnet publish src/Helmsman.Server -c Release -o ./publish
 ```
 
 ### Versioning and the plugin binary
@@ -543,7 +543,8 @@ Helmsman/
 ├── bin/                 # Pre-built plugin executable (refreshed only by scripts/Publish-Plugin.ps1)
 ├── scripts/             # Release scripts: Set-Version, Publish-Plugin, Test-PluginBinary
 ├── Directory.Build.props # Product version (single source of truth)
-├── src/Helmsman/
+├── src/Helmsman.Server/ # The server exe (helmsman.exe): Program.cs and the app manifest around the engine
+├── src/Helmsman/        # The engine library (Helmsman.Engine): every tool, service and wrapper
 │   ├── Infrastructure/  # MCP pipeline and setup: toolsets, handshake instructions, resources and prompts, input gate, argument checks, removed tools, run_steps, user confirmations, audit log, error reporting
 │   ├── Models/          # Data models and DTOs
 │   ├── Native/          # P/Invoke declarations and native wrappers

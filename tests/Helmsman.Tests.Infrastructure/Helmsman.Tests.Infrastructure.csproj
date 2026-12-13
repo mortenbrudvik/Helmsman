@@ -27,8 +27,8 @@
 
   <ItemGroup>
     <!--
-      The server project, for its ModelContextProtocol and Microsoft.Extensions.Hosting packages: InProcessMcpServer
-      hosts the same SDK version the server ships with, and a package bump in the server moves the host with it.
+      The engine project (src/Helmsman), for its ModelContextProtocol and Microsoft.Extensions.Hosting packages: InProcessMcpServer
+      hosts the same SDK version the server ships with, and a package bump in the engine moves the host with it.
     -->
     <ProjectReference Include="..\..\src\Helmsman\Helmsman.csproj" />
   </ItemGroup>

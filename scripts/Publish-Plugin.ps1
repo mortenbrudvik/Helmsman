@@ -90,7 +90,7 @@ if ($dirty.Count -gt 0) {
 }
 
 # 3. Publish into a clean staging folder
-$project = Join-Path $root 'src/Helmsman/Helmsman.csproj'
+$project = Join-Path $root 'src/Helmsman.Server/Helmsman.Server.csproj'
 $staging = Join-Path $root 'artifacts/plugin-publish'
 if (Test-Path -LiteralPath $staging) {
     Remove-Item -LiteralPath $staging -Recurse -Force
@@ -132,7 +132,7 @@ if ($build.CommitSha -ne $headSha) {
     throw "The published exe reports commit $($build.CommitSha), expected HEAD $headSha."
 }
 if (-not (Test-ExeDpiManifest $exe)) {
-    throw "The published exe carries no PerMonitorV2 dpiAwareness manifest (src/Helmsman/app.manifest), so Windows could scale its coordinates."
+    throw "The published exe carries no PerMonitorV2 dpiAwareness manifest (src/Helmsman.Server/app.manifest), so Windows could scale its coordinates."
 }
 
 # 6. Copy into place
