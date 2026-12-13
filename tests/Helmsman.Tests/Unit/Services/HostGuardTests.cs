@@ -744,4 +744,69 @@ public class HostGuardTests
     }
 
     #endregion
+    #region Own-process mode (embedding apps)
+
+    // The embedding app's own window, owned popup and the server's pid
+    private static readonly nint OwnWindow = 0x500;
+    private static readonly nint OwnPopup = 0x510;
+
+    private HostGuard CreateOwnProcessSut()
+    {
+        Window(OwnWindow, ServerPid);
+        Window(OwnPopup, ServerPid, rootOwner: OwnWindow);
+        return new HostGuard(_windows.Object, _processes.Object, options: new HostGuardOptions(HostGuardMode.OwnProcessOnly));
+    }
+
+    [Fact]
+    public void OwnProcessOnly_StartupForegroundWindowOfAnotherApp_IsNotAHostWindow()
+    {
+        _windows.Setup(w => w.GetForegroundWindow()).Returns(OtherWindow);
+
+        var sut = CreateOwnProcessSut();
+
+        sut.IsHostWindow(OtherWindow).Should().BeFalse();
+        sut.Host.StartupForegroundWindow.Should().BeNull();
+    }
+
+    [Fact]
+    public void OwnProcessOnly_WindowOfOwnProcess_AndItsOwnedPopup_AreHostWindows()
+    {
+        var sut = CreateOwnProcessSut();
+
+        sut.IsHostWindow(OwnWindow).Should().BeTrue();
+        sut.IsHostWindow(OwnPopup).Should().BeTrue();
+        sut.IsHostWindow(TerminalWindow).Should().BeFalse();
+    }
+
+    [Fact]
+    public void OwnProcessOnly_ParentProcess_IsNotAHostProcess()
+    {
+        var sut = CreateOwnProcessSut();
+
+        sut.IsHostProcess(AgentPid).Should().BeFalse();
+        sut.IsHostProcess(TerminalPid).Should().BeFalse();
+        sut.IsHostProcess(ServerPid).Should().BeTrue();
+        sut.Host.Ancestors.Should().BeEmpty();
+        sut.Host.ConsoleHostWindow.Should().BeNull();
+    }
+
+    [Fact]
+    public void OwnProcessOnly_WhenAncestorsCannotBeRead_StillDoesNotFailClosed()
+    {
+        _processes.Setup(p => p.GetAncestorProcesses()).Throws(new InvalidOperationException("snapshot failed"));
+
+        var sut = CreateOwnProcessSut();
+
+        sut.Host.AncestorsUnknown.Should().BeFalse();
+        sut.IsHostWindow(OtherWindow).Should().BeFalse();
+        sut.IsHostWindowOnlyWhileAncestorsUnknown(OtherWindow).Should().BeFalse();
+    }
+
+    [Fact]
+    public void DefaultOptions_AreAgentAncestors()
+    {
+        HostGuardOptions.Default.Mode.Should().Be(HostGuardMode.AgentAncestors);
+    }
+
+    #endregion
 }

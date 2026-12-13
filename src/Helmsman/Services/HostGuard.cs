@@ -68,6 +68,7 @@ public sealed class HostGuard : IHostGuard
     private readonly ILogger<HostGuard>? _logger;
     private readonly TimeProvider _time;
     private readonly object _ancestorRead = new();
+    private readonly bool _ownProcessOnly;
 
     /// <summary>
     /// What is recorded, replaced as a whole when the ancestors are read after all, so that a check reads one consistent
@@ -86,14 +87,15 @@ public sealed class HostGuard : IHostGuard
     private Lazy<DateTime?>? _serverStart;
 
     public HostGuard(INativeWindowWrapper windows, INativeProcessWrapper processes, ILogger<HostGuard>? logger = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null, HostGuardOptions? options = null)
     {
         _windows = windows ?? throw new ArgumentNullException(nameof(windows));
         _processes = processes ?? throw new ArgumentNullException(nameof(processes));
         _logger = logger;
         _time = time ?? TimeProvider.System;
+        _ownProcessOnly = (options ?? HostGuardOptions.Default).Mode == HostGuardMode.OwnProcessOnly;
 
-        var host = Record();
+        var host = _ownProcessOnly ? RecordOwnProcess() : Record();
         _lastAncestorRead = _time.GetTimestamp();
         _record = new HostRecord(host, HostProcessesOf(host));
         _hostWindows = new[] { host.ConsoleHostWindow, host.StartupForegroundWindow }
@@ -122,6 +124,11 @@ public sealed class HostGuard : IHostGuard
 
     public bool IsHostProcess(int processId)
     {
+        if (_ownProcessOnly)
+        {
+            return processId == Environment.ProcessId;
+        }
+
         var record = Current();
         if (IsSessionProcess(record, processId))
         {
@@ -155,7 +162,34 @@ public sealed class HostGuard : IHostGuard
         return record.HostProcesses.Any(host => host.ProcessId == processId && IsStillRunningAs(host));
     }
 
-    public bool IsHostWindow(nint hWnd) => Match(hWnd) != HostWindowMatch.None;
+    public bool IsHostWindow(nint hWnd) =>
+        _ownProcessOnly ? IsOwnProcessWindow(hWnd) : Match(hWnd) != HostWindowMatch.None;
+
+    /// <summary>OwnProcessOnly: the window's root owner belongs to this process.</summary>
+    private bool IsOwnProcessWindow(nint hWnd)
+    {
+        if (hWnd == nint.Zero)
+        {
+            return false;
+        }
+
+        var root = WindowOwnerChain.TopOwner(_windows, hWnd);
+        if (root == nint.Zero)
+        {
+            root = hWnd;
+        }
+
+        return (int)_windows.GetWindowThreadProcessId(root) == Environment.ProcessId;
+    }
+
+    /// <summary>OwnProcessOnly: the own process, with no ancestors, console or startup foreground window.</summary>
+    private HostSnapshot RecordOwnProcess() => new(
+        ServerProcessId: Environment.ProcessId,
+        Ancestors: [],
+        ConsoleWindow: nint.Zero,
+        ConsoleHostWindow: null,
+        StartupForegroundWindow: null,
+        ShellProcessId: null);
 
     // Known ancestors: no window is the host's only for want of them, and the owner chain need not be read again
     public bool IsHostWindowOnlyWhileAncestorsUnknown(nint hWnd) =>

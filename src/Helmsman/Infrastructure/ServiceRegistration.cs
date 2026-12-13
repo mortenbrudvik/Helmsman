@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol.Server;
@@ -266,6 +267,7 @@ public static class ServiceRegistration
         services.AddSingleton<INativeProcessWrapper, NativeProcessWrapper>();
         services.AddSingleton<INativeSecurityWrapper, NativeSecurityWrapper>();
         services.AddSingleton<IProcessSecurityProbe, ProcessSecurityProbe>();
+        services.TryAddSingleton(HostGuardOptions.Default); // an embedder's earlier registration wins
         services.AddSingleton<IHostGuard, HostGuard>();
         services.AddHostedService<HostGuardStartup>();
 
