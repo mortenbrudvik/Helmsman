@@ -17,6 +17,8 @@
     <SelfContained>false</SelfContained>
     <!-- Declares per-monitor v2 DPI awareness (see the file); the SDK also copies it into the apphost exe -->
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Ships as bin/helmsman.exe, never as a package; the engine library is the package (Helmsman.Engine) -->
+    <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>

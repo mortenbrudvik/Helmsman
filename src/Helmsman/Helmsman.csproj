@@ -15,6 +15,20 @@
   </PropertyGroup>
 
   <!--
+    The NuGet package an embedding app references (scripts/Pack-Engine.ps1 packs it into a local feed,
+    scripts/Test-EnginePackage.ps1 builds and runs a consumer of it). Its version is <Version> in Directory.Build.props.
+  -->
+  <PropertyGroup>
+    <PackageId>Helmsman.Engine</PackageId>
+    <Authors>Morten Brudvik</Authors>
+    <Description>The Helmsman engine: the Windows desktop automation tools, services and wrappers of the Helmsman MCP server, for an app that hosts them in its own process (AddHelmsmanEngine).</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/mortenbrudvik/Helmsman</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>https://github.com/mortenbrudvik/Helmsman</PackageProjectUrl>
+  </PropertyGroup>
+
+  <!--
     Windows OCR (roadmap M6.3, owner decision D6): no Windows SDK TFM, whose 25 MB Microsoft.Windows.SDK.NET.dll a
     framework-dependent single file cannot trim, and so no new minimum OS. The CsWinRT package generates a projection of
     only the WinRT types Native/OcrEngineWrapper uses into this assembly (about 0.3 MB), and the publish bundles
@@ -33,8 +47,12 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.10" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.10" />
     <PackageReference Include="ModelContextProtocol" Version="2.2.0" />
-    <!-- The OCR projection (see CsWinRTIncludes above) and its runtime, WinRT.Runtime.dll -->
-    <PackageReference Include="Microsoft.Windows.CsWinRT" Version="2.2.0" />
+    <!--
+      The OCR projection (see CsWinRTIncludes above) and its runtime, WinRT.Runtime.dll. The package's build files (the
+      projection generator) and analyzers stay private: a consumer of the Helmsman.Engine package gets the projection
+      inside Helmsman.Engine.dll and only WinRT.Runtime.dll from this package (scripts/Test-EnginePackage.ps1 checks both).
+    -->
+    <PackageReference Include="Microsoft.Windows.CsWinRT" Version="2.2.0" PrivateAssets="build;buildtransitive;analyzers;contentfiles" />
     <PackageDownload Include="Microsoft.Windows.SDK.Contracts" Version="[10.0.19041.1]" />
     <!--
       No System.Drawing.Common package: on .NET 10 the Windows Desktop framework referenced below carries a newer
