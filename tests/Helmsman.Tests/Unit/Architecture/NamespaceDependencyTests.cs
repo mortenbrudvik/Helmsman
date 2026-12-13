@@ -85,6 +85,8 @@ public class NamespaceDependencyTests
         ["Program"] = ("Host", "Program.cs's top-level statements build and run the host"),
         ["Helmsman.Infrastructure.ServiceRegistration"] =
             ("Host", "the composition root: it registers every wrapper, service and tool, which is its job, not a layering violation"),
+        ["Helmsman.Infrastructure.EngineRegistration"] =
+            ("Host", "the embedder's composition root: it calls AddHelmsmanServices with the app's folders and the own-process host guard"),
         ["Helmsman.ServerVersion"] =
             ("Infrastructure", "the version serverInfo reports, read from the server's and the MCP SDK's assemblies: MCP plumbing in the root namespace"),
     };

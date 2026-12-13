@@ -181,6 +181,8 @@ public class TestCodeNativeWrapperTests
             "resolves the audit log and reads its folder; creating it touches no file",
         [("Helmsman.Tests.Integration.DependencyInjectionTests", "AddHelmsmanServices_ByDefault_StoresLayoutsWhereFromEnvironmentSays")] =
             "resolves the layout service and reads its path; creating it touches no file",
+        [("Helmsman.Tests.Integration.EngineRegistrationTests", "AddHelmsmanServices_StillUsesAgentAncestors")] =
+            "resolves the host guard's options from the server's registrations; nothing is called on any service",
         [("Helmsman.Tests.Integration.ProductionWiringTests", ".ctor")] =
             "the registrations of Program.cs, whose constructors it inspects and whose services, hosted services and tool, " +
             "resource and prompt classes it resolves or creates to read their fields; it calls nothing on them and starts nothing",
@@ -215,6 +217,10 @@ public class TestCodeNativeWrapperTests
     /// </summary>
     private static readonly Dictionary<(string TestType, string Member), string> SanctionedProductionContainerCalls = new()
     {
+        [("Helmsman.Tests.Integration.EngineRegistrationTests", "IAuditLog.Begin")] =
+            "starts a record for an invented call: the window and process reads of its empty arguments find nothing",
+        [("Helmsman.Tests.Integration.EngineRegistrationTests", "IAuditLog.EndAsync")] =
+            "appends one line to the test's own temporary folder; no tool runs",
         [("Helmsman.Tests.Integration.DependencyInjectionTests", "ILayoutService.GetAllPresets")] =
             "lists the layout presets of the test's own temporary folder",
         [("Helmsman.Tests.Integration.DependencyInjectionTests", "ICdpService.GetPageTargetsAsync")] =
