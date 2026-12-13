@@ -438,6 +438,16 @@ The `config/layouts/` folder contains example presets. They are built into the s
 
 Presets are stored in `%LOCALAPPDATA%\Helmsman\layouts`, outside the plugin folder, so they survive plugin updates. To use another folder, set the `HELMSMAN_LAYOUTS_PATH` environment variable to an absolute path. On first run, presets saved by older versions (in a `layouts` folder next to the executable, or next to an older plugin version's when Helmsman runs as the Claude Code plugin, or in `%LOCALAPPDATA%\win-desktop-mcp\layouts` or `%LOCALAPPDATA%\WindowsAppManagerMcp\layouts`) are copied there and the originals are left in place; the newer of those two folders that has had its own first run (it holds an `.initialized` file) stands for the versions before it: presets are copied from it and not from theirs, and no samples are added, so what you deleted there stays deleted. Existing presets are never overwritten, and a sample you delete is not added back. A file in the folder that is not a valid preset is listed by `list_layouts` with its error (`InvalidPresetFile`) and cannot be applied; fix or delete it there, since the layout tools never change it (`delete_layout` of its name deletes a valid preset of the same name, not that file).
 
+## Embedding the engine
+
+The tools, services and guards also ship as the NuGet package `Helmsman.Engine`, so another .NET app can host them in its own process:
+
+```csharp
+services.AddHelmsmanEngine(new HelmsmanEngineOptions(auditFolder));
+```
+
+An embedded engine treats only its own process as the host (the host guard protects your app's windows, not the terminal of an agent), keeps its own audit log in `auditFolder`, and honours the shared pause hotkey (Ctrl+Alt+Shift+Pause) like every Helmsman engine. `AddHelmsmanTools` stays public, so the app can serve the tools on its own in-process MCP server. `scripts/Pack-Engine.ps1` packs the package into a local feed and `scripts/Test-EnginePackage.ps1` smoke-tests a consumer against it.
+
 ## Building
 
 ```bash
