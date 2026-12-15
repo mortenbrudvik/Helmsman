@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Protocol;
@@ -67,13 +68,87 @@ public sealed class EngineCallsTests : IDisposable
     private static string? ErrorCode(JsonElement line) =>
         line.TryGetProperty("errorCode", out var code) ? code.GetString() : null;
 
+    /// <summary>The lines in the order their calls were made: by the number of their request id.</summary>
+    private static List<JsonElement> InRequestOrder(IEnumerable<JsonElement> lines) =>
+        lines.OrderBy(line => line.GetProperty("requestId").GetString()!.Length)
+            .ThenBy(line => line.GetProperty("requestId").GetString(), StringComparer.Ordinal)
+            .ToList();
+
     private sealed record StringCoded(bool Success, string? ErrorCode = null);
+
+    private sealed record CodedWithoutSuccess(string? ErrorCode);
+
+    private sealed class ThrowingSuccess
+    {
+        public bool Success => throw new InvalidOperationException("hunter2 is my password");
+    }
 
     private sealed class Unserialisable
     {
         public string Text => "kept";
 
         public int Broken => throw new InvalidOperationException("hunter2 is my password");
+    }
+
+    /// <summary>
+    /// A synchronization context that runs everything posted to it on one thread of its own, as a WPF or WinForms UI thread
+    /// does.
+    /// </summary>
+    private sealed class SingleThreadContext : SynchronizationContext, IDisposable
+    {
+        private readonly BlockingCollection<(SendOrPostCallback Callback, object? State)> _work = new();
+        private readonly Thread _thread;
+
+        public SingleThreadContext()
+        {
+            _thread = new Thread(() =>
+            {
+                SetSynchronizationContext(this);
+                foreach (var (callback, state) in _work.GetConsumingEnumerable())
+                {
+                    callback(state);
+                }
+            }) { IsBackground = true, Name = nameof(SingleThreadContext) };
+            _thread.Start();
+        }
+
+        public int ThreadId => _thread.ManagedThreadId;
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            try
+            {
+                _work.Add((d, state));
+            }
+            catch (InvalidOperationException)
+            {
+                // Disposed: the test is over
+            }
+        }
+
+        public override void Send(SendOrPostCallback d, object? state) => throw new NotSupportedException();
+
+        public override SynchronizationContext CreateCopy() => this;
+
+        /// <summary>Starts <paramref name="work"/> on the context's thread.</summary>
+        public Task<T> Run<T>(Func<Task<T>> work)
+        {
+            var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Post(async _ =>
+            {
+                try
+                {
+                    done.SetResult(await work());
+                }
+                catch (Exception e)
+                {
+                    done.SetException(e);
+                }
+            }, null);
+            return done.Task;
+        }
+
+        public void Dispose() => _work.CompleteAdding();
     }
 
     [Fact]
@@ -147,28 +222,86 @@ public sealed class EngineCallsTests : IDisposable
     }
 
     [Fact]
-    public async Task AResultWithoutSuccess_IsOk_UnlessTheOutcomeFunctionSaysOtherwise()
+    public async Task AResultWithoutSuccess_IsAnError_WhenItsErrorCodeIsSet()
     {
-        // Arrange - EnsureForeground's outcome has no Success: whether the window is in front says it
-        var notInFront = new FocusOutcome { Target = 4660, IsForeground = false };
+        // Arrange - EnsureForeground's outcome has no Success: its ErrorCode is None exactly when the window is in front
         var calls = Calls();
 
         // Act
-        await calls.RunAsync("focus_window", null, _ => Task.FromResult(notInFront), CancellationToken.None);
-        await calls.RunAsync("focus_window", null, _ => Task.FromResult(notInFront), CancellationToken.None,
-            outcome: focused => new EngineCallOutcome(focused.IsForeground, focused.IsForeground ? null : "NotInFront"));
+        await calls.RunAsync("focus_window", null,
+            _ => Task.FromResult(new FocusOutcome { Target = 4660, IsForeground = false, ErrorCode = WindowErrorCode.FocusFailed }),
+            CancellationToken.None);
+        await calls.RunAsync("focus_window", null,
+            _ => Task.FromResult(new FocusOutcome { Target = 4660, IsForeground = true, Method = FocusMethod.Already }),
+            CancellationToken.None);
+        await calls.RunAsync("focus_window", null, _ => Task.FromResult(new CodedWithoutSuccess("NotInFront")), CancellationToken.None);
+        await calls.RunAsync("focus_window", null, _ => Task.FromResult(new CodedWithoutSuccess(null)), CancellationToken.None);
+        await calls.RunAsync("focus_window", null, _ => Task.FromResult(new CodedWithoutSuccess("")), CancellationToken.None);
+
+        // Assert
+        var lines = InRequestOrder(Lines());
+        lines.Should().HaveCount(5);
+        lines[0].GetProperty("outcome").GetString().Should().Be(AuditOutcome.Error);
+        ErrorCode(lines[0]).Should().Be("FocusFailed");
+        lines[1].GetProperty("outcome").GetString().Should().Be(AuditOutcome.Ok, "an ErrorCode of None is no error");
+        lines[2].GetProperty("outcome").GetString().Should().Be(AuditOutcome.Error);
+        ErrorCode(lines[2]).Should().Be("NotInFront");
+        lines[3].GetProperty("outcome").GetString().Should().Be(AuditOutcome.Ok);
+        lines[4].GetProperty("outcome").GetString().Should().Be(AuditOutcome.Ok, "an empty code is no code");
+    }
+
+    [Fact]
+    public async Task AnOutcomeFunction_WinsOverTheResultsProperties()
+    {
+        // Arrange
+        var inFront = new FocusOutcome { Target = 4660, IsForeground = true, Method = FocusMethod.Already };
+        var calls = Calls();
+
+        // Act
+        await calls.RunAsync("focus_window", null, _ => Task.FromResult(inFront), CancellationToken.None,
+            outcome: _ => new EngineCallOutcome(false, "NotWhatIAskedFor"));
         await calls.RunAsync("focus_window", null, _ => Task.FromResult(new StringCoded(false, "Ignored")), CancellationToken.None,
             outcome: _ => new EngineCallOutcome(true, "Ignored"));
 
         // Assert
-        var lines = Lines().OrderBy(line => line.GetProperty("requestId").GetString()!.Length)
-            .ThenBy(line => line.GetProperty("requestId").GetString(), StringComparer.Ordinal).ToList();
-        lines.Should().HaveCount(3);
-        lines[0].GetProperty("outcome").GetString().Should().Be(AuditOutcome.Ok);
-        lines[1].GetProperty("outcome").GetString().Should().Be(AuditOutcome.Error);
-        ErrorCode(lines[1]).Should().Be("NotInFront");
-        lines[2].GetProperty("outcome").GetString().Should().Be(AuditOutcome.Ok, "the outcome function wins over the result's Success");
-        ErrorCode(lines[2]).Should().BeNull("a call that succeeded has no errorCode");
+        var lines = InRequestOrder(Lines());
+        lines.Should().HaveCount(2);
+        lines[0].GetProperty("outcome").GetString().Should().Be(AuditOutcome.Error);
+        ErrorCode(lines[0]).Should().Be("NotWhatIAskedFor");
+        lines[1].GetProperty("outcome").GetString().Should().Be(AuditOutcome.Ok, "the outcome function wins over the result's Success");
+        ErrorCode(lines[1]).Should().BeNull("a call that succeeded has no errorCode");
+    }
+
+    [Fact]
+    public async Task AnOutcomeFunctionThatThrows_TheResultGoesBack_AndTheCallIsOk()
+    {
+        // Act - the call has acted; only reading how it ended failed
+        var result = await Calls().RunAsync("focus_window", null, _ => Task.FromResult(7), CancellationToken.None,
+            outcome: _ => throw new InvalidOperationException("hunter2 is my password"));
+
+        // Assert
+        result.Should().Be(7);
+        Line().GetProperty("outcome").GetString().Should().Be(AuditOutcome.Ok);
+        var warning = _logs.Entries.Should().ContainSingle(e => e.Category == EngineCalls.LoggerCategory && e.Level == LogLevel.Warning)
+            .Which;
+        warning.Message.Should().Contain("focus_window").And.Contain("System.InvalidOperationException").And.NotContain("hunter2");
+        warning.Exception.Should().BeNull("the exception's message can quote the result");
+        _logs.Entries.Should().Contain(e => e.Category == ToolErrorReporting.CallLoggerCategory && e.Message.EndsWith(": ok"));
+    }
+
+    [Fact]
+    public async Task AResultWhoseSuccessGetterThrows_GoesBack_AndTheCallIsOk()
+    {
+        // Act - the getter is read through reflection, which wraps its exception
+        var thrown = new ThrowingSuccess();
+        var result = await Calls().RunAsync("element_action", null, _ => Task.FromResult(thrown), CancellationToken.None);
+
+        // Assert
+        result.Should().BeSameAs(thrown);
+        Line().GetProperty("outcome").GetString().Should().Be(AuditOutcome.Ok);
+        _logs.Entries.Should().ContainSingle(e => e.Category == EngineCalls.LoggerCategory && e.Level == LogLevel.Warning)
+            .Which.Message.Should().Contain("element_action").And.Contain("System.InvalidOperationException", "the getter's own exception")
+            .And.NotContain("hunter2");
     }
 
     [Fact]
@@ -233,7 +366,7 @@ public sealed class EngineCallsTests : IDisposable
     }
 
     [Fact]
-    public async Task Arguments_KeepNumbersAndNamedStrings_AndOnlyTheLengthOfOtherStrings()
+    public async Task Arguments_KeepStructuralNumbersAndNamedStrings_AndOnlyTheLengthOfOtherStrings()
     {
         // Act
         await Calls().RunAsync("type_text", new
@@ -242,7 +375,7 @@ public sealed class EngineCallsTests : IDisposable
             processName = "notepad",
             executable = "https://hooks.example.com/reset?token=secret",
             delayMs = 20,
-            pressEnter = true,
+            force = true,
             keys = new[] { "ctrl", "s" },
             placement = new { snap = "left" }
         }, _ => Task.FromResult(0), CancellationToken.None);
@@ -253,10 +386,63 @@ public sealed class EngineCallsTests : IDisposable
         args.GetProperty("processName").GetString().Should().Be("notepad");
         args.GetProperty("executable").GetString().Should().Be("https://hooks.example.com");
         args.GetProperty("delayMs").GetInt32().Should().Be(20);
-        args.GetProperty("pressEnter").GetBoolean().Should().BeTrue();
+        args.GetProperty("force").GetBoolean().Should().BeTrue();
         args.GetProperty("keysCount").GetInt32().Should().Be(2);
         args.TryGetProperty("placement", out _).Should().BeFalse("objects are left out");
         RawLine().Should().NotContain("hunter2").And.NotContain("secret");
+    }
+
+    [Fact]
+    public async Task ANumberOrBooleanUnderAContentName_IsRecordedOnlyAsItsLength()
+    {
+        // Act - a PIN or an amount passed as a number, as element_action's value would never be recorded through MCP
+        await Calls().RunAsync("element_action", new
+        {
+            value = 471147114,
+            text = 918273645,
+            amount = 52637.25,
+            accountNumber = 102938475,
+            pressEnter = true
+        }, _ => Task.FromResult(0), CancellationToken.None);
+
+        // Assert
+        var args = Line().GetProperty("args");
+        args.GetProperty("valueLength").GetInt32().Should().Be(9);
+        args.GetProperty("textLength").GetInt32().Should().Be(9);
+        args.GetProperty("amountLength").GetInt32().Should().Be(8);
+        args.GetProperty("accountNumberLength").GetInt32().Should().Be(9);
+        args.GetProperty("pressEnterLength").GetInt32().Should().Be(4, "a flag under a name that is not a structural one is no exception");
+        foreach (var name in new[] { "value", "text", "amount", "accountNumber", "pressEnter" })
+        {
+            args.TryGetProperty(name, out _).Should().BeFalse($"{name} is no structural name");
+        }
+
+        RawLine().Should().NotContain("471147114").And.NotContain("918273645").And.NotContain("52637").And.NotContain("102938475");
+    }
+
+    [Fact]
+    public async Task HandlesIdsCoordinatesTimesAndFlags_AreKept()
+    {
+        await Calls().RunAsync("mouse_click", new
+        {
+            windowHandle = (nint)4660,
+            processId = 42,
+            x = -10,
+            y = 20,
+            clickCount = 2,
+            timeoutMs = 500,
+            force = true
+        }, _ => Task.FromResult(0), CancellationToken.None);
+
+        var args = Line().GetProperty("args");
+        args.GetProperty("windowHandle").GetInt64().Should().Be(4660);
+        args.GetProperty("processId").GetInt32().Should().Be(42);
+        args.GetProperty("x").GetInt32().Should().Be(-10);
+        args.GetProperty("y").GetInt32().Should().Be(20);
+        args.GetProperty("clickCount").GetInt32().Should().Be(2);
+        args.GetProperty("timeoutMs").GetInt32().Should().Be(500);
+        args.GetProperty("force").GetBoolean().Should().BeTrue();
+        EngineCalls.StructuralArguments.Should().Contain(["windowHandle", "processId", "x", "y", "clickCount", "timeoutMs", "force"]);
     }
 
     [Fact]
@@ -377,6 +563,92 @@ public sealed class EngineCallsTests : IDisposable
         line.GetProperty("outcome").GetString().Should().Be(AuditOutcome.Error);
         ErrorCode(line).Should().Be("PausedByUser");
         line.GetProperty("target").GetProperty("handle").GetInt64().Should().Be(4660);
+    }
+
+    [Fact]
+    public async Task HoldInputGate_Nested_WhilePaused_ThrowsPausedByUser_RunsNothing_AndIsAudited()
+    {
+        // Arrange - a call inside the gate, during which the user presses the pause hotkey
+        var session = new InputSession(new FakeInputWrapper());
+        var calls = Calls(session);
+        var ran = false;
+        ToolErrorException? refused = null;
+
+        // Act - a nested call with holdInputGate, which passes the gate its flow holds
+        await calls.RunAsync("my_steps", null, async token =>
+        {
+            session.Pause(InputControlSources.Hotkey);
+            try
+            {
+                await calls.RunAsync("launch_application", new { executable = "notepad" }, _ =>
+                {
+                    ran = true;
+                    return Task.FromResult(true);
+                }, token, holdInputGate: true);
+            }
+            catch (ToolErrorException e)
+            {
+                refused = e;
+            }
+
+            return 0;
+        }, CancellationToken.None, holdInputGate: true).WaitAsync(TimeSpan.FromSeconds(60));
+
+        // Assert
+        refused.Should().NotBeNull();
+        refused!.ErrorCode.Should().Be("PausedByUser");
+        ran.Should().BeFalse();
+        var inner = Lines().Should().ContainSingle(line => line.GetProperty("tool").GetString() == "launch_application").Subject;
+        inner.GetProperty("outcome").GetString().Should().Be(AuditOutcome.Error);
+        ErrorCode(inner).Should().Be("PausedByUser");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheCallAndItsOutcome_RunOnTheCallersContext_AlsoAfterAWaitForTheGate(bool gateBusy)
+    {
+        // Arrange - a caller on a UI-like thread; with gateBusy another call holds the gate when this one asks for it
+        using var context = new SingleThreadContext();
+        var calls = Calls();
+        int? callThread = null;
+        int? outcomeThread = null;
+        Task<bool> run;
+
+        // Act
+        var other = gateBusy ? InputGate.Enter() : null;
+        try
+        {
+            run = context.Run(() => calls.RunAsync("focus_window", null, async _ =>
+                {
+                    callThread = Environment.CurrentManagedThreadId;
+
+                    // Completes on a timer thread, so only the await in RunAsync brings the outcome back to the context
+                    await Task.Delay(10).ConfigureAwait(false);
+                    return true;
+                }, CancellationToken.None, holdInputGate: true,
+                outcome: ok =>
+                {
+                    outcomeThread = Environment.CurrentManagedThreadId;
+                    return new EngineCallOutcome(ok);
+                }));
+
+            if (gateBusy)
+            {
+                await Task.Delay(200);
+                callThread.Should().BeNull("the call waits for the gate the other call holds");
+            }
+        }
+        finally
+        {
+            // From this thread: the wait for the gate ends here, off the context
+            other?.Dispose();
+        }
+
+        // Assert
+        (await run.WaitAsync(TimeSpan.FromSeconds(60))).Should().BeTrue();
+        callThread.Should().Be(context.ThreadId, "the call starts on the caller's context");
+        outcomeThread.Should().Be(context.ThreadId, "the outcome function runs on the caller's context");
     }
 
     [Fact]

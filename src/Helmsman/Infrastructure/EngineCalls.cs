@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
@@ -22,8 +23,11 @@ namespace Helmsman.Infrastructure;
 /// gate themselves (IForegroundService, IApplicationLauncher, the window services) run without it.
 /// </summary>
 /// <remarks>
-/// The other MCP filters stay MCP-only: a direct call gets no refusal of undeclared arguments and no error result. Its result
-/// and its exceptions reach the caller unchanged.
+/// <para>The other MCP filters stay MCP-only: a direct call gets no refusal of undeclared arguments and no error result. Its
+/// result and its exceptions reach the caller unchanged.</para>
+/// <para>The call and the outcome function start on the caller's context (its SynchronizationContext, as a WPF or WinForms
+/// UI thread has, or its TaskScheduler), also when the call first waited for the gate; a caller without one gets them on any
+/// thread pool thread. Do not block that context on the returned task while the call may wait for the gate.</para>
 /// </remarks>
 public interface IEngineCalls
 {
@@ -34,31 +38,51 @@ public interface IEngineCalls
     /// </summary>
     /// <param name="operation">
     /// The line's <c>tool</c>: 1-64 ASCII letters, digits or underscores. Use the tool's name when the call is that tool's
-    /// service call (element_action, type_text, press_keys, mouse_click, focus_window, launch_application), so that tool's
-    /// redaction rules apply.
+    /// service call (element_action, type_text, press_keys, mouse_click, focus_window, launch_application), so the line reads
+    /// as that tool's and its rules for strings apply (element_action's <c>name</c> is recorded as its length,
+    /// <see cref="AuditRecord.ContentArguments"/>). The tool's declared parameters do not: a direct call has no input
+    /// schema, so its numbers and booleans follow <paramref name="arguments"/>' rule.
     /// </param>
     /// <param name="arguments">
-    /// An object or dictionary whose properties are summarised as a tool's arguments are: numbers and booleans kept, strings
-    /// kept only under <see cref="AuditRecord.NamedStringArguments"/> (<c>executable</c> as a program path, or a URL's scheme
-    /// and host) and otherwise as their length, arrays as their count, objects left out; a property whose name is no identifier
-    /// is only counted. <c>windowHandle</c>, <c>handle</c>, <c>window.handle</c>, <c>processId</c> and <c>executable</c> name
-    /// the target, read before the call. Pass text under <c>text</c> or <c>value</c>, or only its length: a string under a
-    /// kept name goes to the file as it is. Null: no arguments. Arguments that cannot be serialised are recorded as none, with
-    /// a warning; the call still runs.
+    /// A small anonymous object or dictionary of what the line should record (a handle, ids, sizes, a text's length), not the
+    /// service's own request object: it is serialised whole before the call, so every getter in it runs, nested ones too.
+    /// Its top-level values are summarised as a tool's arguments are, default-deny: a number or boolean is kept only under a
+    /// name in <see cref="EngineCalls.StructuralArguments"/> (handles, ids, coordinates, sizes, counts, times, flags), and
+    /// any other one is recorded as the length of its text (<c>&lt;name&gt;Length</c>), so a PIN or an amount passed as a
+    /// number is never written; a string is kept only under <see cref="AuditRecord.NamedStringArguments"/>
+    /// (<c>executable</c> as a program path, or a URL's scheme and host), any other as its length; an array as its count;
+    /// an object is left out; a property whose name is no identifier is only counted. <c>windowHandle</c>, <c>handle</c>,
+    /// <c>window.handle</c>, <c>processId</c> and <c>executable</c> name the target, read before the call. Pass text under
+    /// <c>text</c> or <c>value</c>, or only its length: a string under a kept name goes to the file as it is. Null: no
+    /// arguments. Arguments that cannot be serialised, or are no object, are recorded as none, with a warning; the call
+    /// still runs.
     /// </param>
-    /// <param name="call">The call; it gets <paramref name="cancellationToken"/>.</param>
-    /// <param name="cancellationToken">Cancels the wait for the gate, and is handed to the call.</param>
+    /// <param name="call">
+    /// The call; it gets <paramref name="cancellationToken"/>. It starts on the caller's context, also after a wait for the
+    /// gate; without a SynchronizationContext it may start on any thread.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the gate, and is handed to the call. An OperationCanceledException while this token is not
+    /// cancelled (a service's own timeout) is recorded as error UnhandledException, as the MCP filters record the same
+    /// exception of a tool; only a cancelled token makes the outcome cancelled.
+    /// </param>
     /// <param name="holdInputGate">
     /// True for a call that changes which window is in front, or starts a program, through a service that does not take the
     /// gate itself (IForegroundService, IApplicationLauncher, the window services). The gate is held through a lease bound to
-    /// the call, so a service inside that takes the gate passes; a call already inside a gate it holds (a nested RunAsync)
-    /// takes nothing more. Refused with a <see cref="ToolErrorException"/>: PausedByUser while the user has paused input, or
-    /// InputBusy when another call holds the gate for 30 seconds. Nothing is done then, and the refusal is audited.
+    /// the call, so a service inside that takes the gate passes, and a nested RunAsync with holdInputGate takes nothing more
+    /// (it still checks the pause). That holds only inside a lease (a RunAsync with holdInputGate, a run_steps step): a flow
+    /// that holds the gate another way (the app's own MCP tool, which the gate filter runs inside the gate) waits for its
+    /// own gate and gets InputBusy, so pass false there. Refused with a <see cref="ToolErrorException"/>: PausedByUser while
+    /// the user has paused input, or InputBusy when another call holds the gate for 30 seconds. Nothing is done then, and
+    /// the refusal is audited.
     /// </param>
     /// <param name="outcome">
-    /// Reads success and errorCode from the result. Null: the result's public Success and ErrorCode properties are read (a
-    /// string, or an enum's name; a null code, or an enum value named None, is no code), and a result without Success counts
-    /// as ok.
+    /// Reads success and errorCode from the result, on the caller's context as <paramref name="call"/>. Null: the result's
+    /// public Success and ErrorCode properties are read. Success false is an error; a result without Success is an error
+    /// when its ErrorCode is set (a non-empty string, or an enum value not named None), as IForegroundService's FocusOutcome
+    /// is when the window is not in front; anything else is ok. The code is the string, or the enum value's name. If the
+    /// function or a property throws, the call, which has already acted, is recorded as ok, a warning names the exception's
+    /// type, and the result goes back.
     /// </param>
     /// <exception cref="ArgumentException"><paramref name="operation"/> is no identifier.</exception>
     /// <exception cref="ToolErrorException">PausedByUser or InputBusy, with <paramref name="holdInputGate"/>; or the call's own.</exception>
@@ -83,7 +107,7 @@ public readonly record struct EngineCallOutcome(bool Success, string? ErrorCode 
 /// is never serialised, and an exception's message is never recorded, only an errorCode: a <see cref="ToolErrorException"/>'s
 /// own, <see cref="ToolErrorReporting.ErrorCode"/> for any other exception, and outcome cancelled when the token was
 /// cancelled. An audit log that throws never breaks or fails the call: the call runs unaudited, or its result goes back as it
-/// is, and a warning in <see cref="LoggerCategory"/> says so.</para>
+/// is, and a warning in <see cref="LoggerCategory"/> says so; so does an outcome that cannot be read.</para>
 /// <para>Each call also writes one Information line in <see cref="ToolErrorReporting.CallLoggerCategory"/>, as the call log of
 /// a tool call does, with the operation, the request id, the duration and the outcome; never an argument or a result.</para>
 /// </remarks>
@@ -92,8 +116,32 @@ public sealed class EngineCalls : IEngineCalls
     /// <summary>The prefix of a direct call's request id: direct-1, direct-2, and so on, counted per process.</summary>
     public const string RequestIdPrefix = "direct-";
 
-    /// <summary>The log category of the warnings: an audit log that failed, arguments that could not be serialised.</summary>
+    /// <summary>
+    /// The log category of the warnings: an audit log that failed, arguments that could not be serialised, an outcome that
+    /// could not be read.
+    /// </summary>
     public static string LoggerCategory { get; } = typeof(EngineCalls).FullName!;
+
+    /// <summary>
+    /// The argument names under which a direct call's number or boolean is kept in its line: they name a window, process,
+    /// monitor or element, a position or size in pixels, a count, a time in milliseconds, or a flag of the tools. A direct
+    /// call has no declared schema to check a number against, so a number or boolean under any other name (<c>value</c>,
+    /// <c>text</c>, <c>amount</c>) is recorded as the length of its text, as one a tool does not declare.
+    /// </summary>
+    public static IReadOnlySet<string> StructuralArguments { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        // Windows, processes, monitors and elements
+        "windowHandle", "handle", "toWindowHandle", "aboveHandle", "dialogHandle", "processId", "monitor", "index",
+        // Positions and sizes, in pixels
+        "x", "y", "fromX", "fromY", "toX", "toY", "deltaX", "deltaY", "width", "height",
+        // Counts
+        "count", "clickCount", "repeat", "limit", "maxResults",
+        // Times, in milliseconds
+        "timeoutMs", "delayMs", "waitMs", "settleMs", "holdMs", "waitTimeoutMs", "delayBetweenMs",
+        // Flags
+        "force", "focus", "bringToFront", "includeMinimized", "waitForWindow", "reuseExisting", "runAsAdmin", "confirm",
+        "dryRun", "allowHostTarget"
+    }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>The tools' serializer options, with a window handle (nint) written as its number.</summary>
     private static readonly JsonSerializerOptions ArgumentOptions = CreateArgumentOptions();
@@ -113,8 +161,9 @@ public sealed class EngineCalls : IEngineCalls
     /// <param name="session">The input session, for the user's pause.</param>
     /// <param name="loggers">Creates the call log and the warnings; null logs nothing.</param>
     /// <param name="gateWaitTimeout">
-    /// How long a call with holdInputGate waits for the gate before InputBusy; default
-    /// <see cref="InputGateToolFilter.GateWaitTimeout"/>. Tests pass a short one.
+    /// For tests, which pass a short one: how long a call with holdInputGate waits for the gate before InputBusy. The
+    /// engine's registration leaves it at the default, <see cref="InputGateToolFilter.GateWaitTimeout"/>, as the gate filter
+    /// waits.
     /// </param>
     public EngineCalls(IAuditLog audit, IInputSession session, ILoggerFactory? loggers = null, TimeSpan? gateWaitTimeout = null)
     {
@@ -142,7 +191,8 @@ public sealed class EngineCalls : IEngineCalls
         var requestId = RequestIdPrefix + Interlocked.Increment(ref _requests).ToString(CultureInfo.InvariantCulture);
         var (values, schema) = Summarizable(operation, arguments);
 
-        // The targets are read now, before the call can close or change them
+        // The targets are read now, before the call can close or change them. Nothing before the call awaits, but the wait for
+        // the gate (RunInsideAsync), so the call starts on the caller's context
         var audited = AuditedCall.Begin(operation,
             () => _audit.Begin(operation, values, requestId, schema) is { } begun ? begun with { Via = AuditVia.Direct } : null,
             _warnings);
@@ -151,7 +201,7 @@ public sealed class EngineCalls : IEngineCalls
             var (result, ended) = await AuditedCall.RunAsync(
                 _audit,
                 audited,
-                () => RunInsideAsync(call, holdInputGate, outcome, cancellationToken),
+                () => RunInsideAsync(operation, call, holdInputGate, outcome, cancellationToken),
                 ran => Ended(ran.Outcome),
                 exception => Failed(exception, cancellationToken),
                 _warnings).ConfigureAwait(false);
@@ -171,28 +221,60 @@ public sealed class EngineCalls : IEngineCalls
     }
 
     /// <summary>
-    /// The audited part of a call: the wait for the gate (with <paramref name="holdInputGate"/>), so a refusal is recorded as
-    /// the gate filter's refusals are, the call, and its outcome.
+    /// The audited part of a call: the pause check and the wait for the gate (with <paramref name="holdInputGate"/>), so a
+    /// refusal is recorded as the gate filter's refusals are, the call, and its outcome. The call and the outcome function
+    /// run on the caller's context: neither await before them leaves it.
     /// </summary>
-    private async ValueTask<(T Result, EngineCallOutcome Outcome)> RunInsideAsync<T>(
+    private async ValueTask<(T Result, EngineCallOutcome Outcome)> RunInsideAsync<T>(string operation,
         Func<CancellationToken, Task<T>> call, bool holdInputGate, Func<T, EngineCallOutcome>? outcome, CancellationToken cancellationToken)
     {
-        // The gate is reentrant only through the lease that holds it: a call inside a gate this flow holds (a nested RunAsync)
-        // takes nothing more, and waiting for the gate here would wait for its own caller
-        var lease = holdInputGate && !InputGate.HeldByThisFlow()
-            ? await InputGateToolFilter.HoldAsync(_session, cancellationToken, _gateWaitTimeout).ConfigureAwait(false)
-            : null;
+        InputGate.Lease? lease = null;
+        if (holdInputGate)
+        {
+            // Also inside a gate this flow holds, as the gate filter checks the pause for a tool that passes the gate by a
+            // lease (a run_steps step): IApplicationLauncher and the window services do not check it themselves
+            InputGateToolFilter.ThrowIfPaused(_session);
+
+            // The gate is reentrant only through the lease that holds it: a call inside a gate this flow holds (a nested
+            // RunAsync) takes nothing more, and waiting for the gate here would wait for its own caller. Back on the caller's
+            // context after the wait, as without one (a WPF call can touch its DispatcherObjects)
+            if (!InputGate.HeldByThisFlow())
+            {
+                lease = await InputGateToolFilter.HoldAsync(_session, cancellationToken, _gateWaitTimeout).ConfigureAwait(true);
+            }
+        }
 
         T result;
         using (lease)
         {
             // On this flow, so the call and everything it awaits or starts pass the gate it holds (the services that take the
-            // gate themselves), and nothing else does
+            // gate themselves), and nothing else does. The outcome function after it is the caller's code too
             lease?.Bind();
-            result = await call(cancellationToken).ConfigureAwait(false);
+            result = await call(cancellationToken).ConfigureAwait(true);
         }
 
-        return (result, outcome != null ? outcome(result) : OutcomeOf(result));
+        return (result, Outcome(operation, result, outcome));
+    }
+
+    /// <summary>
+    /// The outcome of a call that returned. A function or a result property that throws leaves the call ok, with a warning:
+    /// the call has acted, so its result goes back.
+    /// </summary>
+    private EngineCallOutcome Outcome<T>(string operation, T result, Func<T, EngineCallOutcome>? outcome)
+    {
+        try
+        {
+            return outcome != null ? outcome(result) : OutcomeOf(result);
+        }
+        catch (Exception e)
+        {
+            // The exception's type only (a property's own, not reflection's wrapper): its message can quote the result
+            var type = ToolErrorReporting.Unwrap(e).GetType().FullName;
+            AuditedCall.Warn(_warnings, log => log.LogWarning(
+                "The outcome of a direct '{Operation}' call could not be read ({ExceptionType}); its audit line records it as ok",
+                operation, type));
+            return new EngineCallOutcome(true);
+        }
     }
 
     /// <summary>The body and outcome of a call that returned.</summary>
@@ -223,8 +305,9 @@ public sealed class EngineCalls : IEngineCalls
     }
 
     /// <summary>
-    /// The outcome the result's public Success and ErrorCode properties say: ok without Success, or when it is not false;
-    /// otherwise error, with the code when it is a string or an enum's name other than None.
+    /// The outcome the result's public Success and ErrorCode properties say: with Success, error when it is false; without
+    /// it (FocusOutcome), error when ErrorCode is set: a non-empty string, or an enum value not named None. The code is the
+    /// string or the enum value's name.
     /// </summary>
     private static EngineCallOutcome OutcomeOf(object? result)
     {
@@ -234,24 +317,36 @@ public sealed class EngineCalls : IEngineCalls
         }
 
         var shape = Shapes.GetOrAdd(result.GetType(), ResultShape.Of);
-        if (shape.Success?.GetValue(result) is not false)
+        if (shape.Success != null)
         {
-            return new EngineCallOutcome(true);
+            return shape.Success.GetValue(result) is false
+                ? new EngineCallOutcome(false, ErrorCodeOf(shape, result).Code)
+                : new EngineCallOutcome(true);
         }
 
-        var code = shape.ErrorCode?.GetValue(result) switch
-        {
-            string text => text,
-            Enum value => Enum.GetName(value.GetType(), value) is { } name && name != "None" ? name : null,
-            _ => null
-        };
-        return new EngineCallOutcome(false, code);
+        var (set, code) = ErrorCodeOf(shape, result);
+        return set ? new EngineCallOutcome(false, code) : new EngineCallOutcome(true);
     }
 
     /// <summary>
-    /// The arguments as the audit log takes a tool call's, and a schema that declares each one as the JSON type it has, so its
-    /// numbers and booleans are kept (strings still follow the log's default-deny rules). A name that is no identifier is not
-    /// declared, so it is only counted. Arguments that cannot be serialised, or are no object, are none, with a warning.
+    /// Whether the result's ErrorCode is set (a non-empty string, or an enum value not named None), and the code: the string,
+    /// or the enum value's name (null for a value without one).
+    /// </summary>
+    private static (bool Set, string? Code) ErrorCodeOf(ResultShape shape, object result) =>
+        shape.ErrorCode?.GetValue(result) switch
+        {
+            string { Length: > 0 } text => (true, text),
+            Enum value when Enum.GetName(value.GetType(), value) is var name && name != "None" => (true, name),
+            _ => (false, null)
+        };
+
+    /// <summary>
+    /// The arguments as the audit log takes a tool call's, and a schema that declares each one whose name is an identifier,
+    /// so it is summarised rather than only counted: as a number or boolean only a number or boolean under one of the
+    /// <see cref="StructuralArguments"/>, so it is kept, and every other one without a type, so a number or boolean there is
+    /// recorded as its length, as one a tool does not declare (strings, arrays and objects follow the log's own rules). A
+    /// name that is no identifier is not declared, so it is only counted. Arguments that cannot be serialised, or are no
+    /// object, are none, with a warning.
     /// </summary>
     private (IReadOnlyDictionary<string, JsonElement>? Values, JsonElement? Schema) Summarizable(string operation, object? arguments)
     {
@@ -290,22 +385,18 @@ public sealed class EngineCalls : IEngineCalls
             values[property.Name] = property.Value;
             if (AuditRecord.IsIdentifier(property.Name))
             {
-                declared[property.Name] = new JsonObject { ["type"] = JsonTypeOf(property.Value.ValueKind) };
+                var type = !StructuralArguments.Contains(property.Name) ? null : property.Value.ValueKind switch
+                {
+                    JsonValueKind.Number => "number",
+                    JsonValueKind.True or JsonValueKind.False => "boolean",
+                    _ => null
+                };
+                declared[property.Name] = type == null ? new JsonObject() : new JsonObject { ["type"] = type };
             }
         }
 
         return (values, JsonSerializer.SerializeToElement(new JsonObject { ["properties"] = declared }));
     }
-
-    private static string JsonTypeOf(JsonValueKind kind) => kind switch
-    {
-        JsonValueKind.Number => "number",
-        JsonValueKind.True or JsonValueKind.False => "boolean",
-        JsonValueKind.String => "string",
-        JsonValueKind.Array => "array",
-        JsonValueKind.Object => "object",
-        _ => "null"
-    };
 
     /// <summary>An errorCode as the call log names it: a short identifier, or null.</summary>
     private static string? Code(string? errorCode) =>

@@ -193,11 +193,17 @@ to do anything for it, and cannot turn it off.
   and calls a service directly, not through an MCP server, gets a line only for the calls it runs through
   `IEngineCalls.RunAsync`. The line has `"via": "direct"`, the request id `direct-<n>` (counted per process), and as its
   `tool` the operation name the app gives: the name of the tool whose service it called (`focus_window`, `element_action`),
-  so that tool's rules apply, or a name of the app's own (any operation is logged, audited tool or not). Its arguments are
-  the app's, summarized by the same rules (a number or true/false value is kept; there is no declared schema to check it
-  against). Its `outcome` and `errorCode` come from the result's `success` and `errorCode` or from the exception: a tool
-  error's code, `UnhandledException` for any other exception (its message is never logged), `cancelled` when the app
-  cancelled the call. A direct line has no `receivingWindow` and no `result`.
+  so that tool's rules for strings apply, or a name of the app's own (any operation is logged, audited tool or not). Its
+  arguments are the top-level values of a small object the app passes, summarized by the same rules, but with no declared
+  schema to check a number against: a number or true/false value is kept only under a structural name (a handle or id
+  such as `windowHandle`, `processId` or `monitor`, a position or size such as `x`, `y` or `width`, a count such as
+  `clickCount`, a time such as `timeoutMs`, a flag of the tools such as `force`; the list is
+  `EngineCalls.StructuralArguments`), and any other one is recorded as its length (`"value": 4711` as `valueLength`).
+  Its `outcome` and `errorCode` come from the result's `success` and `errorCode` (without `success`, an `errorCode` that
+  is set, not `None`, is an error), the app's own outcome function, or the exception: a tool error's code,
+  `UnhandledException` for any other exception (its message is never logged), also an OperationCanceledException the app
+  did not ask for, as for a tool; `cancelled` when the app cancelled the call. A result whose outcome cannot be read is
+  `ok`, with a warning. A direct line has no `receivingWindow` and no `result`.
 - **Never logged:** typed text, keys, clipboard text, URL paths, queries and credentials, working directories,
   command-line arguments or any result text. The arguments are checked against the tool's declared parameters:
   - A string argument is recorded as its length (`textLength`, `keysLength`, `urlLength`), and an array as its count
@@ -231,8 +237,9 @@ to do anything for it, and cannot turn it off.
   The server writes one warning to stderr, and get_server_info adds a warning, until a line is written again. An audit
   log that fails in another way (it throws, or keeps a call waiting past the 2 seconds below) never fails the call
   either: the result goes back as it is, and the server logs a warning to stderr (category
-  `Helmsman.Infrastructure.AuditLogToolFilter`; for an embedding app's direct call, `Helmsman.Infrastructure.EngineCalls`)
-  that names the tool whose line may be missing.
+  `Helmsman.Infrastructure.AuditLogToolFilter`; for an embedding app's direct call, `Helmsman.Infrastructure.EngineCalls`,
+  which also warns of arguments it could not serialize and an outcome it could not read) that names the tool whose line
+  may be missing or incomplete.
 - **Cost:** one background writer per server, on a thread of its own, appends the lines in order, and a call waits for
   its own line at most 2 seconds before its result goes back, without holding a thread while it waits, so a slow or
   unreachable folder delays a call by at most that and never blocks it or the server's other calls; a line still waiting then is written when the writer gets to it. When another server is appending to the

@@ -135,10 +135,11 @@ public static class EngineRegistration
     /// <para>Tool calls made through an MCP server built with <c>AddHelmsmanTools</c> (an in-process server counts) are audited
     /// and gated by its call filters. A service the app calls directly is audited, and run inside the input gate when it asks
     /// (holdInputGate, for IForegroundService, IApplicationLauncher and the window services, which do not take the gate
-    /// themselves), only through <see cref="IEngineCalls.RunAsync"/>; a bare direct call is neither. Its arguments are
-    /// summarized as a tool's: a string under a name the log keeps (<see cref="AuditRecord.NamedStringArguments"/>) is written as
-    /// it is, so pass text under <c>text</c> or <c>value</c>, or only its length. The refusal of undeclared arguments and the
-    /// error results stay MCP-only.</para>
+    /// themselves), only through <see cref="IEngineCalls.RunAsync"/>; a bare direct call is neither. Its arguments, a small
+    /// object, are summarized as a tool's without a declared schema: a number or boolean is kept only under
+    /// <see cref="EngineCalls.StructuralArguments"/>, and a string under a name the log keeps
+    /// (<see cref="AuditRecord.NamedStringArguments"/>) is written as it is, so pass text under <c>text</c> or <c>value</c>,
+    /// or only its length. The refusal of undeclared arguments and the error results stay MCP-only.</para>
     /// </remarks>
     /// <example>
     /// <code>
@@ -151,10 +152,10 @@ public static class EngineRegistration
     /// });
     /// services.AddMcpServer().AddHelmsmanTools(ToolsetSelection.Only(["get_server_info", "find_windows", "focus_window"]));
     ///
-    /// // A direct call of IForegroundService through IEngineCalls (both resolved from the provider), audited and inside the gate
+    /// // A direct call of IForegroundService through IEngineCalls (both resolved from the provider), audited and inside the
+    /// // gate; FocusOutcome's ErrorCode says whether the window came to the front
     /// var focused = await calls.RunAsync("focus_window", new { windowHandle = window },
-    ///     _ => Task.FromResult(foreground.EnsureForeground(window)), cancellationToken,
-    ///     holdInputGate: true, outcome: o => new EngineCallOutcome(o.IsForeground, o.ErrorCode.ToString()));
+    ///     _ => Task.FromResult(foreground.EnsureForeground(window)), cancellationToken, holdInputGate: true);
     /// </code>
     /// </example>
     /// <exception cref="ArgumentException">
