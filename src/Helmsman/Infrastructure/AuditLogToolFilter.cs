@@ -89,100 +89,40 @@ public static class AuditLogToolFilter
         async (request, cancellationToken) =>
         {
             var tool = request.Params?.Name;
-            var audit = tool != null && AuditedTools.Contains(tool) ? AuditLogOf(request.Services, tool!) : null;
-            var call = audit == null ? null : Begin(audit, tool!, request);
+            var logger = LoggerOf(request.Services);
+            var audit = tool != null && AuditedTools.Contains(tool) ? AuditLogOf(request.Services, tool!, logger) : null;
+
+            // The record starts with the tool's declared input schema; a log that fails leaves the call unaudited, with a warning
+            var call = audit == null
+                ? null
+                : AuditedCall.Begin(tool!, () => audit.Begin(
+                    tool!, request.Params?.Arguments, request.JsonRpcRequest?.Id.ToString(), InputSchemaOf(request, tool!)), logger);
             if (call == null)
             {
                 return await next(request, cancellationToken).ConfigureAwait(false);
             }
 
-            CallToolResult result;
-            try
-            {
-                // The tool notes the windows it learns of while it runs (a selector's, close_application's) in this call's record
-                using (AuditScope.Enter(call))
+            return await AuditedCall.RunAsync(
+                audit!,
+                call,
+                () => next(request, cancellationToken),
+                result => (result, result.IsError == true ? AuditOutcome.Error : AuditOutcome.Ok),
+                exception => (null, exception switch
                 {
-                    result = await next(request, cancellationToken).ConfigureAwait(false);
-                }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                await EndAsync(audit!, call, null, AuditOutcome.Cancelled, request.Services).ConfigureAwait(false);
-                throw;
-            }
-            catch (McpProtocolException)
-            {
-                await EndAsync(audit!, call, null, AuditOutcome.ProtocolError, request.Services).ConfigureAwait(false);
-                throw;
-            }
-            catch (Exception)
-            {
-                // The error filter inside turns every other exception into an error result; recorded all the same
-                await EndAsync(audit!, call, null, AuditOutcome.Error, request.Services).ConfigureAwait(false);
-                throw;
-            }
-
-            await EndAsync(audit!, call, result, result.IsError == true ? AuditOutcome.Error : AuditOutcome.Ok, request.Services)
-                .ConfigureAwait(false);
-            return result;
+                    OperationCanceledException when cancellationToken.IsCancellationRequested => AuditOutcome.Cancelled,
+                    McpProtocolException => AuditOutcome.ProtocolError,
+                    // The error filter inside turns every other exception into an error result; recorded all the same
+                    _ => AuditOutcome.Error
+                }),
+                logger).ConfigureAwait(false);
         };
 
     /// <summary>
-    /// Starts the record, with the tool's declared input schema; null (the call goes unaudited, with a warning in the
-    /// server's log) if the log fails.
+    /// Creates the logger of the filter's warnings, of <see cref="LoggerCategory"/>, from the call's services; null without
+    /// a logger factory. Called only when there is something to warn about.
     /// </summary>
-    private static AuditCall? Begin(IAuditLog audit, string tool, RequestContext<CallToolRequestParams> request)
-    {
-        try
-        {
-            return audit.Begin(tool, request.Params?.Arguments, request.JsonRpcRequest?.Id.ToString(), InputSchemaOf(request, tool));
-        }
-        catch (Exception e)
-        {
-            // An audit log that breaks its own contract never breaks the call, but the call going unaudited is logged
-            Warn(request.Services, logger => logger.LogWarning(e,
-                "The audit log failed to start the record of a '{Tool}' call; the call runs unaudited", tool));
-            return null;
-        }
-    }
-
-    /// <summary>
-    /// Finishes the record. The log bounds its own wait; this also bounds a log that breaks its contract, so that a call
-    /// waits for its line at most <see cref="Services.AuditLog.MaxCallDelay"/>, without a thread.
-    /// </summary>
-    private static async Task EndAsync(IAuditLog audit, AuditCall call, CallToolResult? result, string outcome, IServiceProvider? services)
-    {
-        try
-        {
-            await audit.EndAsync(call, result, outcome).WaitAsync(Services.AuditLog.MaxCallDelay).ConfigureAwait(false);
-        }
-        catch (Exception e)
-        {
-            // As in Begin: the result goes back as it is, and the line that may be missing is logged
-            Warn(services, logger => logger.LogWarning(e,
-                "The audit log failed to write the line of a '{Tool}' call, or did not finish it in time; the call's result goes " +
-                "back as it is", call.Tool));
-        }
-    }
-
-    /// <summary>
-    /// Writes a warning through a logger of <see cref="LoggerCategory"/>, from the call's services. Never throws: a logger
-    /// that fails is ignored, as a failing audit log is.
-    /// </summary>
-    private static void Warn(IServiceProvider? services, Action<ILogger> warn)
-    {
-        try
-        {
-            if (services?.GetService<ILoggerFactory>()?.CreateLogger(LoggerCategory) is { } logger)
-            {
-                warn(logger);
-            }
-        }
-        catch (Exception)
-        {
-            // Nowhere left to report it
-        }
-    }
+    private static Func<ILogger?> LoggerOf(IServiceProvider? services) =>
+        () => services?.GetService<ILoggerFactory>()?.CreateLogger(LoggerCategory);
 
     /// <summary>The input schema the server declares for <paramref name="tool"/>, or null when the filter cannot see it.</summary>
     internal static JsonElement? InputSchemaOf(RequestContext<CallToolRequestParams> request, string tool) =>
@@ -190,7 +130,7 @@ public static class AuditLogToolFilter
             ? served.ProtocolTool.InputSchema
             : null;
 
-    private static IAuditLog? AuditLogOf(IServiceProvider? services, string tool)
+    private static IAuditLog? AuditLogOf(IServiceProvider? services, string tool, Func<ILogger?> logger)
     {
         try
         {
@@ -200,7 +140,7 @@ public static class AuditLogToolFilter
         catch (Exception e)
         {
             // A log that cannot be created, or is not registered, never breaks the call, but the call going unaudited is logged
-            Warn(services, logger => logger.LogWarning(e, "The audit log could not be created; the '{Tool}' call runs unaudited", tool));
+            AuditedCall.Warn(logger, log => log.LogWarning(e, "The audit log could not be created; the '{Tool}' call runs unaudited", tool));
             return null;
         }
     }
