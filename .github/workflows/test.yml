@@ -133,22 +133,26 @@ jobs:
           Get-Content CoverageReport/SummaryGithub.md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
       - name: Check coverage threshold
-        # Line coverage of the server assembly (package helmsman) in the Category!=Desktop
-        # run, merged over every test project's coverage file: a line counts as covered when any test
-        # project covers it. One file per project would not do: the end-to-end project covers almost
-        # nothing in this run (its scenarios are desktop tests), and the order of the files is arbitrary.
+        # Line coverage of the library assembly Helmsman.Engine (src/Helmsman, package Helmsman.Engine),
+        # which holds the tools, services and guards, in the Category!=Desktop run, merged over every test
+        # project's coverage file: a line counts as covered when any test project covers it. One file per
+        # project would not do: the end-to-end project covers almost nothing in this run (its scenarios are
+        # desktop tests), and the order of the files is arbitrary. Since the 4.3.0 split the server exe
+        # (src/Helmsman.Server, package helmsman) only hosts the library and has about 15 coverable lines,
+        # so it is not measured; measured alone, it reported 0% and failed every run.
         # Lines are keyed by full source path: coverlet writes file names relative to a <source> root that
         # depends on which assemblies a project instruments, so relative names need not match across files.
-        # Merged, the suite measured 75.66% line coverage locally (Release, October 2026). The threshold of
-        # 59 dates from a measurement of 60.38% and has not been re-baselined yet; raise it to about a point
-        # below what CI reports here, leaving room for runner-dependent paths (window and process enumeration).
-        # The WinRT projection that CsWinRT generates into the server assembly for Windows OCR (roadmap M6.3,
-        # obj/.../Generated Files/CsWinRT, about 9,300 coverable lines) is not the server's code, so it is left out:
-        # counted, it would pull the figure down by about 15 points without saying anything about the tests.
+        # Merged, the suite measured 90.23% of Helmsman.Engine's lines locally (Release, December 2026). The
+        # threshold of 59 dates from a measurement of 60.38% and has not been re-baselined yet; raise it to
+        # about a point below what CI reports here, leaving room for runner-dependent paths (window and
+        # process enumeration). The WinRT projection that CsWinRT generates into the library assembly for
+        # Windows OCR (roadmap M6.3, obj/.../Generated Files/CsWinRT, about 6,700 coverable lines) is not
+        # Helmsman's own code, so it is left out: counted, it would pull the figure down by about 11 points
+        # without saying anything about the tests.
         shell: pwsh
         run: |
           $threshold = 59
-          $package = 'helmsman'
+          $package = 'Helmsman.Engine'
           $files = @(Get-ChildItem -Path TestResults -Filter coverage.cobertura.xml -Recurse -File)
           if ($files.Count -eq 0) {
             throw 'No coverage.cobertura.xml was written to TestResults.'

@@ -1011,7 +1011,7 @@ public void MoveWindow_CallsSetWindowPos_WithCorrectParameters()
 | Models | 70%+ | MEDIUM | Data structures |
 | Tools | 60%+ | LOW | Thin wrappers over services |
 | Native | - | N/A | Mocked in unit tests; not excluded from the measured coverage |
-| WinRT projection | - | N/A | The OCR types CsWinRT generates into the server assembly (`Generated Files/CsWinRT`, roadmap M6.3): not the server's code, so CI's coverage step leaves them out |
+| WinRT projection | - | N/A | The OCR types CsWinRT generates into the library assembly `Helmsman.Engine` (`Generated Files/CsWinRT`, roadmap M6.3): not Helmsman's own code, so CI's coverage step leaves them out |
 
 ### Configuring Coverlet
 
@@ -1063,11 +1063,13 @@ start ./TestResults/report/index.html
 ```
 
 CI fails the build when line coverage of the `Category!=Desktop` run drops below the
-threshold in `.github/workflows/test.yml` (currently 59%). It measures the server assembly
-(package `helmsman`), merged over the coverage files of every test project: a line
-counts as covered when any project covers it. Lines are matched by full source path, because
+threshold in `.github/workflows/test.yml` (currently 59%). It measures the library assembly
+(package `Helmsman.Engine`, `src/Helmsman`), which holds the tools, services and guards, merged
+over the coverage files of every test project: a line counts as covered when any project covers it.
+The server exe (package `helmsman`, `src/Helmsman.Server`) only hosts the library since 4.3.0 and is
+not measured. Lines are matched by full source path, because
 coverlet writes file names relative to a source root that depends on what each project
-instruments. Measured this way, the suite covers about 76% of the server's lines (October 2026); the
+instruments. Measured this way, the suite covers about 90% of the library's lines (December 2026); the
 threshold has not been raised to match yet.
 
 ---
