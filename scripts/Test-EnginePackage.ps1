@@ -24,7 +24,9 @@
          source (a process on its deny list is refused) and that the tool collection holds the
          two tools and no other, resolves every tool class, loads the OCR wrapper
          (Helmsman.Native.OcrEngineWrapper) and reads the OCR capabilities through WinRT, and
-         lists the open windows through the window service.
+         lists the open windows through the window service, as a direct call run through
+         IEngineCalls.RunAsync ("smoke_list_windows", without the input gate);
+      4. that direct call wrote its line, with via direct, to the audit folder.
     It changes nothing on the desktop and writes only to the temp folder, which it deletes when
     the check passes (and keeps, printing its path, when it fails or with -Keep).
 
@@ -198,8 +200,32 @@ Console.WriteLine($"OCR wrapper {ocrWrapper.FullName}: {ocr.GetType().Name}, lan
 var uia = Assembly.Load("Interop.UIAutomationClient");
 Console.WriteLine($"UI Automation client: {uia.GetName().Name} {uia.GetName().Version}");
 
-var windows = host.Services.GetRequiredService<IWindowService>().GetAllWindows();
+// A direct call of a service, audited as a tool call is (it only reads, so it takes no input gate)
+var calls = host.Services.GetRequiredService<IEngineCalls>();
+var windows = await calls.RunAsync("smoke_list_windows", null,
+    _ => Task.FromResult(host.Services.GetRequiredService<IWindowService>().GetAllWindows()), CancellationToken.None);
 Console.WriteLine($"Open windows: {windows.Count}");
+
+// Its line in the audit folder, once the log's writer has written it
+var auditFolder = Path.Combine(work, "audit");
+string? auditLine = null;
+for (var attempt = 0; auditLine == null && attempt < 50; attempt++)
+{
+    if (attempt > 0)
+    {
+        await Task.Delay(100);
+    }
+
+    auditLine = (Directory.Exists(auditFolder) ? Directory.GetFiles(auditFolder, "*.jsonl") : [])
+        .SelectMany(ReadLines)
+        .FirstOrDefault(line => line.Contains("\"tool\":\"smoke_list_windows\"") && line.Contains("\"via\":\"direct\""));
+}
+
+if (auditLine == null)
+{
+    throw new InvalidOperationException("The direct call wrote no audit line to " + auditFolder);
+}
+Console.WriteLine("Direct call audited: smoke_list_windows, via direct");
 
 if (holdSeconds > 0)
 {
@@ -209,6 +235,20 @@ if (holdSeconds > 0)
 
 await host.StopAsync();
 Console.WriteLine("Engine stopped");
+
+// A day file's lines, read beside the log's writer
+static IEnumerable<string> ReadLines(string path)
+{
+    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+    using var reader = new StreamReader(stream);
+    var lines = new List<string>();
+    while (reader.ReadLine() is { } line)
+    {
+        lines.Add(line);
+    }
+
+    return lines;
+}
 '@
 
 $failures = New-Object System.Collections.Generic.List[string]
@@ -262,6 +302,9 @@ if ($buildExit -eq 0) {
     }
     elseif (-not ($runOutput -match '^Tools served: find_windows, get_server_info$')) {
         $failures.Add('The program did not serve exactly the two tools it named')
+    }
+    elseif (-not ($runOutput -match '^Direct call audited: smoke_list_windows, via direct$')) {
+        $failures.Add('The direct call through IEngineCalls wrote no audit line')
     }
 }
 

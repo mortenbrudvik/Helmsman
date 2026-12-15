@@ -189,6 +189,15 @@ to do anything for it, and cannot turn it off.
   numbers of its result: `ran`, `total`, `elapsedMs`; its `errorCode`), and every audited step writes its own line as a
   direct call would, while the run goes on, with the request id `<run's id>#<step>` (the first step 1). A step that is
   not audited on its own (focus_window, a read) writes none.
+- **An embedding app's direct calls:** an app that hosts the engine in its own process (the `Helmsman.Engine` package)
+  and calls a service directly, not through an MCP server, gets a line only for the calls it runs through
+  `IEngineCalls.RunAsync`. The line has `"via": "direct"`, the request id `direct-<n>` (counted per process), and as its
+  `tool` the operation name the app gives: the name of the tool whose service it called (`focus_window`, `element_action`),
+  so that tool's rules apply, or a name of the app's own (any operation is logged, audited tool or not). Its arguments are
+  the app's, summarized by the same rules (a number or true/false value is kept; there is no declared schema to check it
+  against). Its `outcome` and `errorCode` come from the result's `success` and `errorCode` or from the exception: a tool
+  error's code, `UnhandledException` for any other exception (its message is never logged), `cancelled` when the app
+  cancelled the call. A direct line has no `receivingWindow` and no `result`.
 - **Never logged:** typed text, keys, clipboard text, URL paths, queries and credentials, working directories,
   command-line arguments or any result text. The arguments are checked against the tool's declared parameters:
   - A string argument is recorded as its length (`textLength`, `keysLength`, `urlLength`), and an array as its count
@@ -222,7 +231,8 @@ to do anything for it, and cannot turn it off.
   The server writes one warning to stderr, and get_server_info adds a warning, until a line is written again. An audit
   log that fails in another way (it throws, or keeps a call waiting past the 2 seconds below) never fails the call
   either: the result goes back as it is, and the server logs a warning to stderr (category
-  `Helmsman.Infrastructure.AuditLogToolFilter`) that names the tool whose line may be missing.
+  `Helmsman.Infrastructure.AuditLogToolFilter`; for an embedding app's direct call, `Helmsman.Infrastructure.EngineCalls`)
+  that names the tool whose line may be missing.
 - **Cost:** one background writer per server, on a thread of its own, appends the lines in order, and a call waits for
   its own line at most 2 seconds before its result goes back, without holding a thread while it waits, so a slow or
   unreachable folder delays a call by at most that and never blocks it or the server's other calls; a line still waiting then is written when the writer gets to it. When another server is appending to the
@@ -248,7 +258,8 @@ Each line is one JSON object:
 | `items` | For a batch: each window or application, in request order, with its `success`, `errorCode` and, for closes, its `status` (`closed`, `promptShown`, `notSent`, ...); for launches, `status` is the item's `launchStatus` and `placement` its placement, as for `target`. For close_application: each window it was asked to close, with its `title`, `process`, `status` and `errorCode`. For apply_layout: each placement's window, `status` (`applied`, `notFound`, ...), `launched` and the program its launch command ran (as `executable`, cut like a launch's) |
 | `args` | The arguments, summarized as above |
 | `result` | The numbers and true/false values of the result, such as `charactersTyped`, `windowsArranged`, `forced` or `failed`, a launch's `launchStatus` (`alreadyOpen` when nothing was started), element_action's `method` and `status`, type_text's `method`, and get_clipboard's `origin` |
-| `serverPid`, `requestId` | The server process and the JSON-RPC request, as the server's stderr log names them |
+| `serverPid`, `requestId` | The server process and the JSON-RPC request, as the server's stderr log names them; for an embedding app's direct call, the app's process and `direct-<n>` |
+| `via` | `direct` for an embedding app's direct call (`IEngineCalls.RunAsync`); left out for a tool call |
 
 ### Untrusted content
 
