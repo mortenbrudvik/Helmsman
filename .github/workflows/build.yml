@@ -92,6 +92,50 @@ jobs:
           name: helmsman
           path: publish/
 
+  # The NuGet package Helmsman.Engine (src/Helmsman), packed as scripts/Pack-Engine.ps1 packs it, into a feed
+  # folder in the runner's temp folder (never a user's local feed), and a consumer built and run against it by
+  # scripts/Test-EnginePackage.ps1: a net10.0-windows console app that references only the package, builds with
+  # warnings as errors, and hosts the engine with its settings in code. It needs no interactive desktop: the
+  # app turns the pause hotkey off (no global hotkey), sends no input, accepts an empty window list, and reads
+  # the OCR capabilities, which the test suite also reads on this runner. Each script fails the step when its
+  # check fails. Every push and pull request to main runs it, and the release job below needs it, so a tag
+  # whose package an app cannot build against is not released. The .nupkg is kept for a week as the artifact
+  # helmsman-engine; it is published to no feed.
+  engine-package:
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Pack Helmsman.Engine
+        shell: pwsh
+        run: ./scripts/Pack-Engine.ps1 -Feed (Join-Path $env:RUNNER_TEMP 'helmsman-engine-feed')
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: helmsman-engine
+          path: ${{ runner.temp }}/helmsman-engine-feed/*.nupkg
+          if-no-files-found: error
+          retention-days: 7
+
+      # Exits 1 with the list of what failed (the build, a file missing from the output, or the program and
+      # its output) and keeps the consumer's project in the temp folder, whose path it prints.
+      - name: Build and run a consumer of the package
+        shell: pwsh
+        run: |
+          ./scripts/Test-EnginePackage.ps1 -Feed (Join-Path $env:RUNNER_TEMP 'helmsman-engine-feed')
+          if ($LASTEXITCODE -ne 0) {
+            throw "Test-EnginePackage.ps1 exited with code $LASTEXITCODE."
+          }
+
   # The test suite of test.yml, run for the tagged commit, so the release job below waits for it.
   # test.yml runs by itself on pushes and pull requests to main, so this job runs only for a v* tag.
   # Its artifacts (coverage-report, test-results, hang-diagnostics) join this run's helmsman artifact.
@@ -102,9 +146,9 @@ jobs:
     uses: ./.github/workflows/test.yml
 
   release:
-    # Without a status function in its if, the job runs only when both needed jobs succeeded:
-    # failing tests skip it, so no release is created.
-    needs: [build, release-tests]
+    # Without a status function in its if, the job runs only when every needed job succeeded:
+    # failing tests or a package a consumer cannot build against skip it, so no release is created.
+    needs: [build, release-tests, engine-package]
     runs-on: windows-latest
     if: startsWith(github.ref, 'refs/tags/v')
     # Creating a release needs write access. The repository's default GITHUB_TOKEN is read-only,

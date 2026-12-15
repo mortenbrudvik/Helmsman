@@ -3606,6 +3606,16 @@ the runner. The fixture app scenarios themselves run only in `.github/workflows/
 build of the current sources, and compares their tools/list with the snapshot (see
 [Tool surface snapshot](#tool-surface-snapshot)).
 
+Its job `engine-package` checks the NuGet package `Helmsman.Engine` on every push and pull request to `main`
+and for a `v*` tag: it packs it with `scripts/Pack-Engine.ps1 -Feed` into a folder in the runner's temp folder,
+uploads the `.nupkg` as the artifact `helmsman-engine` (kept 7 days; it is published to no feed), and runs
+`scripts/Test-EnginePackage.ps1` against that folder, which builds a consumer app with warnings as errors,
+checks that the package's files reach its output, and runs it (the engine hosted with its settings in code,
+a tool selection, the window list through an audited direct call). The release job needs it, so a tag whose
+package an app cannot build against is not released. It needs no interactive desktop: the app turns the
+pause hotkey off, sends no input and accepts an empty window list. Locally the two scripts run the same
+check; give both the same `-Feed` folder to keep it out of the default `%USERPROFILE%\.nuget\local-feed`.
+
 ---
 
 ## References
