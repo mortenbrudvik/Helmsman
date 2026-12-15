@@ -783,6 +783,9 @@ public class DependencyInjectionTests : IDisposable
         (typeof(ClipboardOptions), [SettingNames.AllowUserClipboard]),
     ];
 
+    /// <summary>The services of <see cref="SettingReaders"/> that depend on others of them; the rest read only their own.</summary>
+    private static readonly Type[] ComposedSettingReaders = [typeof(ILayoutService)];
+
     [Fact]
     public void AddHelmsmanServices_WithAReader_ReadsEverySettingThroughIt()
     {
@@ -807,7 +810,9 @@ public class DependencyInjectionTests : IDisposable
         };
         var asked = new HashSet<string>();
 
-        // Act - each service in a container of its own, so the names it asks for are its own and its dependencies'
+        // Act - each service in a container of its own, after the other services of the list were created there (the layout
+        // service's applier uses the target policy, the protocols and the pause hotkey), so the names asked for while it is
+        // created are its own
         var held = new Dictionary<Type, object>();
         foreach (var (service, names) in SettingReaders)
         {
@@ -824,8 +829,16 @@ public class DependencyInjectionTests : IDisposable
                     return values.GetValueOrDefault(name);
                 })
                 .BuildServiceProvider();
+            foreach (var (option, _) in SettingReaders.Where(r => r.Service != service && !ComposedSettingReaders.Contains(r.Service)))
+            {
+                provider.GetRequiredService(option);
+            }
+
+            askedNow.Clear();
             held[service] = provider.GetRequiredService(service);
-            askedNow.Should().Contain(names, "{0} reads its settings through the reader", service.Name);
+            askedNow.Distinct().Should().BeEquivalentTo(names,
+                "{0} reads its settings, and no other, through the reader (each HELMSMAN_ name holds a value, so no WAM_ name is " +
+                "asked for); a read of the process environment instead is ProcessEnvironmentReadsArchitectureTests'", service.Name);
         }
 
         // Assert - every setting but the toolsets' was asked for, and each value is in force
@@ -854,7 +867,8 @@ public class DependencyInjectionTests : IDisposable
             })
             .BuildServiceProvider();
         oldNamesProvider.GetRequiredService<OldSettingNames>().ReadInstead.Should().Equal(SettingNames.OldNameOf(SettingNames.ReadOnly));
-        oldNames.Should().Contain(SettingNames.All.Select(SettingNames.OldNameOf));
+        // Every old name, and the new name of the one old name that holds a value (to tell read instead from ignored)
+        oldNames.Distinct().Should().BeEquivalentTo(SettingNames.All.Select(SettingNames.OldNameOf).Append(SettingNames.ReadOnly));
     }
 
     [Fact]

@@ -38,13 +38,14 @@ public partial class InputValidationService : IInputValidationService
     private readonly ProtocolAllowlist _protocols;
 
     /// <param name="protocols">
-    /// The URI schemes that are handed to their app; default the built-in ones plus HELMSMAN_ALLOWED_PROTOCOLS
-    /// (<see cref="ProtocolAllowlist.FromEnvironment"/>).
+    /// The URI schemes that are handed to their app; the built-in ones when null (<see cref="ProtocolAllowlist.BuiltIn"/>:
+    /// no variable is read here). The server registers <see cref="ProtocolAllowlist.FromEnvironment"/>, the built-in ones plus
+    /// HELMSMAN_ALLOWED_PROTOCOLS, and the container passes it.
     /// </param>
     /// <param name="logger">Logs the schemes the user added, and as a warning the entries that were ignored, once.</param>
     public InputValidationService(ProtocolAllowlist? protocols = null, ILogger<InputValidationService>? logger = null)
     {
-        _protocols = protocols ?? ProtocolAllowlist.FromEnvironment();
+        _protocols = protocols ?? ProtocolAllowlist.BuiltIn;
 
         if (_protocols.ExtraSchemes.Count > 0)
         {
