@@ -6,7 +6,7 @@
 
 [![Build](https://github.com/mortenbrudvik/Helmsman/actions/workflows/build.yml/badge.svg)](https://github.com/mortenbrudvik/Helmsman/actions/workflows/build.yml)
 [![Test](https://github.com/mortenbrudvik/Helmsman/actions/workflows/test.yml/badge.svg)](https://github.com/mortenbrudvik/Helmsman/actions/workflows/test.yml)
-![Coverage](https://img.shields.io/badge/coverage-75%25-green)
+![Coverage](https://img.shields.io/badge/coverage-90%25-green)
 
 An MCP (Model Context Protocol) server that enables AI assistants like Claude to manage Windows applications, windows, and desktop layouts, and to operate the controls inside them.
 
@@ -536,7 +536,7 @@ dotnet test --filter "Category!=Desktop"
 dotnet test --filter "Category!=Desktop" --collect:"XPlat Code Coverage"
 ```
 
-- **About 6,700 tests**: about 6,450 unit, contract and integration tests and about 250 in the end-to-end project (about 200 tests of the harness itself and 55 gated desktop scenarios), about 75% line coverage
+- **About 6,700 tests**: about 6,450 unit, contract and integration tests and about 250 in the end-to-end project (about 200 tests of the harness itself and 55 gated desktop scenarios), about 90% line coverage of the engine library (`Helmsman.Engine`, as CI measures it)
 - **Contract tests** call every tool over MCP through an in-process server, hold each typical result to a
   token budget, and compare the tools/list the server sends with a checked-in snapshot
   (`tests/Helmsman.Tests/Contract/tools.snapshot.json`). The tool tables in this README,
