@@ -14,11 +14,17 @@
          must not run the generator);
       2. Helmsman.Engine.dll, WinRT.Runtime.dll and Interop.UIAutomationClient.dll reached the
          output folder;
-      3. the program exits 0 and prints the open windows' count. It hosts the engine as an
-         embedding app does (AddHelmsmanEngine with an audit and a layouts folder in the temp
-         folder, then starts the host, which registers the pause hotkey), resolves every tool
-         class, loads the OCR wrapper (Helmsman.Native.OcrEngineWrapper) and reads the OCR
-         capabilities through WinRT, and lists the open windows through the window service.
+      3. the program exits 0, serves exactly the tools it named, and prints the open windows'
+         count. It hosts the engine as an embedding app does: AddHelmsmanEngine with an audit and
+         a layouts folder in the temp folder and its settings given in code (takeover detection
+         warn, the pause hotkey off, a deny list read through a function, its own settings
+         source), so no HELMSMAN_ variable is read; AddHelmsmanTools with
+         ToolsetSelection.Only(get_server_info, find_windows) on an MCP server without a
+         transport. Then it starts the host, checks that the settings are in force with their
+         source (a process on its deny list is refused) and that the tool collection holds the
+         two tools and no other, resolves every tool class, loads the OCR wrapper
+         (Helmsman.Native.OcrEngineWrapper) and reads the OCR capabilities through WinRT, and
+         lists the open windows through the window service.
     It changes nothing on the desktop and writes only to the temp folder, which it deletes when
     the check passes (and keeps, printing its path, when it fails or with -Keep).
 
@@ -120,25 +126,55 @@ Write-WorkFile 'EngineSmoke\Program.cs' @'
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using ModelContextProtocol.Server;
 using Helmsman.Infrastructure;
+using Helmsman.Models;
 using Helmsman.Native;
+using Helmsman.Services;
 using Helmsman.Services.Interfaces;
 
 // EngineSmoke <work folder> [seconds to keep the engine running]
 var work = args[0];
 var holdSeconds = args.Length > 1 ? int.Parse(args[1]) : 0;
 
+// The settings in code, as an embedding app gives them: the engine reads no HELMSMAN_ variable
+const string settings = "EngineSmoke settings";
 var builder = Host.CreateApplicationBuilder();
 builder.Services.AddHelmsmanEngine(new HelmsmanEngineOptions(Path.Combine(work, "audit"))
 {
     LayoutsFolder = Path.Combine(work, "layouts"),
+    SettingsSource = settings,
+    TakeoverDetection = TakeoverMode.Warn,
+    PauseHotkey = PauseHotkeyOptions.Off(settings),
+    DeniedProcesses = () => [.. TargetPolicySettings.DefaultDeniedProcesses, "EngineSmokeDenied"],
 });
+// Exactly these tools, on an MCP server without a transport: nothing is served to a client
+builder.Services.AddMcpServer().AddHelmsmanTools(ToolsetSelection.Only(["get_server_info", "find_windows"]));
 using var host = builder.Build();
 await host.StartAsync();
 
 var hotkey = host.Services.GetRequiredService<IPauseHotkey>().Status;
-Console.WriteLine($"Pause hotkey {hotkey.Chord}: {hotkey.State} {hotkey.Error}");
+Console.WriteLine($"Pause hotkey {hotkey.Chord ?? "none"}: {hotkey.State} ({hotkey.Source}) {hotkey.Error}");
+var takeover = host.Services.GetRequiredService<TakeoverOptions>();
+Console.WriteLine($"Takeover detection: {takeover.Mode} ({takeover.Source})");
+var policy = host.Services.GetRequiredService<ITargetPolicy>();
+var denied = policy.Evaluate(["EngineSmokeDenied"]);
+Console.WriteLine($"Deny list ({policy.Settings.DenyListSource}): {policy.Settings.DeniedProcesses.Count} names; " +
+                  $"EngineSmokeDenied refused: {!denied.Allowed} ({denied.Reason})");
+if (hotkey.Chord != null || hotkey.Source != settings || takeover.Mode != TakeoverMode.Warn || takeover.Source != settings ||
+    denied.Allowed || policy.Settings.DenyListSource != settings)
+{
+    throw new InvalidOperationException("The engine options are not in force");
+}
+
+var served = host.Services.GetRequiredService<IOptions<McpServerOptions>>().Value.ToolCollection?
+    .Select(tool => tool.ProtocolTool.Name).Order(StringComparer.Ordinal).ToList() ?? [];
+Console.WriteLine($"Tools served: {string.Join(", ", served)}");
+if (!served.SequenceEqual(["find_windows", "get_server_info"]))
+{
+    throw new InvalidOperationException("ToolsetSelection.Only did not serve exactly the tools it names");
+}
 
 var toolTypes = typeof(EngineRegistration).Assembly.GetTypes()
     .Where(type => type.GetCustomAttribute<McpServerToolTypeAttribute>() != null)
@@ -224,6 +260,9 @@ if ($buildExit -eq 0) {
     elseif (-not ($runOutput -match '^Open windows: \d+$')) {
         $failures.Add('The program did not print the open windows count')
     }
+    elseif (-not ($runOutput -match '^Tools served: find_windows, get_server_info$')) {
+        $failures.Add('The program did not serve exactly the two tools it named')
+    }
 }
 
 if ($failures.Count -gt 0) {
@@ -232,7 +271,7 @@ if ($failures.Count -gt 0) {
     exit 1
 }
 
-Write-Host "PASS: a net10.0-windows app builds against $packageId $version with 0 warnings and no CsWinRT build step, and hosts the engine." -ForegroundColor Green
+Write-Host "PASS: a net10.0-windows app builds against $packageId $version with 0 warnings and no CsWinRT build step, and hosts the engine with its settings in code." -ForegroundColor Green
 if ($Keep) {
     Write-Host "The project is kept in $work"
 }

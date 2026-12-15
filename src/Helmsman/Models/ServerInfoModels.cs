@@ -39,7 +39,7 @@ public sealed record PinnedWindowInfo(long Handle, string? Title, string? Proces
 
 /// <summary>The UI Automation engine behind get_ui_elements, get_focused_element, get_element_at_point and verified close.</summary>
 /// <param name="Engine">Uia3 (the COM client, the default) or Uia2 (the managed client, HELMSMAN_UIA_ENGINE=uia2).</param>
-/// <param name="Source">"default", or HELMSMAN_UIA_ENGINE.</param>
+/// <param name="Source">"default", HELMSMAN_UIA_ENGINE, or the embedding app's source (HelmsmanEngineOptions.SettingsSource).</param>
 /// <param name="ConnectionTimeoutMs">How long a UIA3 call waits to connect to an application; null for Uia2, which has none.</param>
 /// <param name="TransactionTimeoutMs">How long a UIA3 call waits for an application to answer; null for Uia2, which has none.</param>
 public sealed record UiAutomationInfo(
@@ -126,10 +126,10 @@ public sealed record InputControlInfo(bool Paused, string? PausedBy, DateTimeOff
 
 /// <summary>The safety settings the user chose.</summary>
 /// <param name="DeniedProcesses">Apps the agent may not act on (TargetDeniedByPolicy).</param>
-/// <param name="DenyListSource">"default", or HELMSMAN_DENY_PROCESSES.</param>
+/// <param name="DenyListSource">"default", HELMSMAN_DENY_PROCESSES, or the embedding app's source (HelmsmanEngineOptions.SettingsSource).</param>
 /// <param name="AllowedProcesses">When set, the only apps the agent may act on; null when every app that is not denied is allowed.</param>
 /// <param name="DestructiveChords">The send_keys chords that need windowHandle (DestructiveChordNeedsTarget).</param>
-/// <param name="DestructiveChordSource">"default", or HELMSMAN_DESTRUCTIVE_CHORDS.</param>
+/// <param name="DestructiveChordSource">"default", HELMSMAN_DESTRUCTIVE_CHORDS, or the embedding app's source (HelmsmanEngineOptions.SettingsSource).</param>
 /// <param name="UserClipboardAllowed">
 /// HELMSMAN_ALLOW_USER_CLIPBOARD: true when get_clipboard returns what the user or another app copied without asking (content
 /// marked private never); false when only the agent's own content is, and the user's only after a yes.
@@ -155,7 +155,10 @@ public sealed record ServerPathsInfo(string Layouts, string? AuditLog = null);
 /// <summary>The tools the server serves (HELMSMAN_TOOLSETS, HELMSMAN_EXCLUDE_TOOLS, HELMSMAN_READ_ONLY).</summary>
 /// <param name="Enabled">The toolsets served.</param>
 /// <param name="Disabled">The toolsets not served; HELMSMAN_TOOLSETS turns them on.</param>
-/// <param name="Source">"default", HELMSMAN_TOOLSETS, HELMSMAN_EXCLUDE_TOOLS (an entry it could not read left only the server toolset on), or "all".</param>
+/// <param name="Source">
+/// "default", HELMSMAN_TOOLSETS, HELMSMAN_EXCLUDE_TOOLS (an entry it could not read left only the server toolset on), or "all";
+/// for an engine an app embeds, also "options" (toolsets the app chose in code) or "allow-list" (exactly the tools the app named).
+/// </param>
 /// <param name="ReadOnly">True when only tools annotated read-only are served.</param>
 /// <param name="ExcludedTools">Tools HELMSMAN_EXCLUDE_TOOLS leaves out.</param>
 /// <param name="ServedTools">How many tools tools/list lists.</param>

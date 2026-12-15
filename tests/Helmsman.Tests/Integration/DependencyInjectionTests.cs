@@ -768,6 +768,118 @@ public class DependencyInjectionTests : IDisposable
         layoutsPath.Should().Be(_testLayoutPath);
     }
 
+    /// <summary>Each service that reads a setting when it is created, and the settings it reads.</summary>
+    private static readonly (Type Service, string[] Names)[] SettingReaders =
+    [
+        (typeof(ILayoutService), [SettingNames.LayoutsPath]),
+        (typeof(IAuditLog), [SettingNames.AuditPath]),
+        (typeof(ProtocolAllowlist), [SettingNames.AllowedProtocols]),
+        (typeof(UiaEngineOptions), [SettingNames.UiaEngine]),
+        (typeof(ProviderContainsOptions), [SettingNames.UiaProviderContains]),
+        (typeof(ITargetPolicy), [SettingNames.DenyProcesses, SettingNames.AllowProcesses]),
+        (typeof(InputGuardOptions), [SettingNames.DestructiveChords]),
+        (typeof(PauseHotkeyOptions), [SettingNames.PauseHotkey]),
+        (typeof(TakeoverOptions), [SettingNames.TakeoverDetection]),
+        (typeof(ClipboardOptions), [SettingNames.AllowUserClipboard]),
+    ];
+
+    [Fact]
+    public void AddHelmsmanServices_WithAReader_ReadsEverySettingThroughIt()
+    {
+        // Arrange - a reader that records each name asked for and gives every setting a value that is not its default. The
+        // toolset settings are Program.cs's (ToolsetSelection.FromEnvironment), not AddHelmsmanServices'.
+        var layouts = Path.Combine(_testLayoutPath, "read-layouts");
+        var audit = Path.Combine(_testLayoutPath, "read-audit");
+        var values = new Dictionary<string, string>
+        {
+            [SettingNames.LayoutsPath] = layouts,
+            [SettingNames.AuditPath] = audit,
+            [SettingNames.AllowedProtocols] = "vscode",
+            [SettingNames.UiaEngine] = "uia2",
+            [SettingNames.UiaProviderContains] = "1",
+            [SettingNames.DenyProcesses] = "notepad",
+            [SettingNames.AllowProcesses] = "calc",
+            [SettingNames.DestructiveChords] = "^{F5}",
+            [SettingNames.PauseHotkey] = "Ctrl+Alt+F12",
+            [SettingNames.TakeoverDetection] = "warn",
+            [SettingNames.AllowUserClipboard] = "1",
+            [SettingNames.OldNameOf(SettingNames.ReadOnly)] = "1",
+        };
+        var asked = new HashSet<string>();
+
+        // Act - each service in a container of its own, so the names it asks for are its own and its dependencies'
+        var held = new Dictionary<Type, object>();
+        foreach (var (service, names) in SettingReaders)
+        {
+            var askedNow = new List<string>();
+            using var provider = new ServiceCollection().AddLogging()
+                .AddHelmsmanServices(null, null, name =>
+                {
+                    lock (asked)
+                    {
+                        asked.Add(name);
+                        askedNow.Add(name);
+                    }
+
+                    return values.GetValueOrDefault(name);
+                })
+                .BuildServiceProvider();
+            held[service] = provider.GetRequiredService(service);
+            askedNow.Should().Contain(names, "{0} reads its settings through the reader", service.Name);
+        }
+
+        // Assert - every setting but the toolsets' was asked for, and each value is in force
+        asked.Where(name => name.StartsWith(SettingNames.Prefix, StringComparison.Ordinal)).Should().BeEquivalentTo(
+            SettingNames.All.Except([SettingNames.Toolsets, SettingNames.ExcludeTools, SettingNames.ReadOnly]));
+        ((ILayoutService)held[typeof(ILayoutService)]).LayoutsPath.Should().Be(layouts);
+        ((IAuditLog)held[typeof(IAuditLog)]).Folder.Should().Be(audit);
+        ((ProtocolAllowlist)held[typeof(ProtocolAllowlist)]).ExtraSchemes.Should().Equal("vscode");
+        ((UiaEngineOptions)held[typeof(UiaEngineOptions)]).Engine.Should().Be(UiaEngine.Uia2);
+        ((ProviderContainsOptions)held[typeof(ProviderContainsOptions)]).Enabled.Should().BeTrue();
+        var policy = ((ITargetPolicy)held[typeof(ITargetPolicy)]).Settings;
+        policy.DeniedProcesses.Should().Equal("notepad");
+        policy.AllowedProcesses.Should().Equal("calc");
+        ((InputGuardOptions)held[typeof(InputGuardOptions)]).DestructiveChords.Select(c => c.Spec).Should().Equal("^{F5}");
+        ((PauseHotkeyOptions)held[typeof(PauseHotkeyOptions)]).Chord!.Text.Should().Be("Ctrl+Alt+F12");
+        ((TakeoverOptions)held[typeof(TakeoverOptions)]).Mode.Should().Be(TakeoverMode.Warn);
+        ((ClipboardOptions)held[typeof(ClipboardOptions)]).AllowUserClipboard.Should().BeTrue();
+
+        // The old names get_server_info warns about are found through the reader too, the toolsets' included
+        var oldNames = new List<string>();
+        using var oldNamesProvider = new ServiceCollection()
+            .AddHelmsmanServices(null, null, name =>
+            {
+                oldNames.Add(name);
+                return values.GetValueOrDefault(name);
+            })
+            .BuildServiceProvider();
+        oldNamesProvider.GetRequiredService<OldSettingNames>().ReadInstead.Should().Equal(SettingNames.OldNameOf(SettingNames.ReadOnly));
+        oldNames.Should().Contain(SettingNames.All.Select(SettingNames.OldNameOf));
+    }
+
+    [Fact]
+    public void AddHelmsmanServices_WithoutAReader_IsTheSameRegistrationList()
+    {
+        // Program.cs's call binds to the overload without a reader, which passes null: the process environment, as before
+        static IEnumerable<string> Shape(IServiceCollection services) => services.Select(d =>
+            $"{d.ServiceType.FullName} {d.Lifetime} {d.ImplementationType?.FullName} {d.ImplementationInstance?.GetType().FullName} " +
+            $"{(d.ImplementationFactory == null ? "" : "factory")} {d.ServiceKey}");
+
+        var withoutReader = new ServiceCollection().AddHelmsmanServices();
+        var withNull = new ServiceCollection().AddHelmsmanServices(null, null, environment: null);
+        var withReader = new ServiceCollection().AddHelmsmanServices(null, null, _ => null);
+
+        Shape(withNull).Should().Equal(Shape(withoutReader));
+        Shape(withReader).Should().Equal(Shape(withoutReader));
+
+        // And the default overload's options are what FromEnvironment reads from the process, whatever it holds
+        using var provider = withoutReader.BuildServiceProvider();
+        provider.GetRequiredService<PauseHotkeyOptions>().Should().BeEquivalentTo(PauseHotkeyOptions.FromEnvironment());
+        provider.GetRequiredService<TakeoverOptions>().Should().BeEquivalentTo(TakeoverOptions.FromEnvironment());
+        provider.GetRequiredService<ITargetPolicy>().Settings.Should().BeEquivalentTo(TargetPolicySettings.FromEnvironment());
+        provider.GetRequiredService<OldSettingNames>().Should().BeEquivalentTo(SettingNames.FindOld());
+    }
+
     #endregion
 
     #region Browser Reading Services Singleton Tests

@@ -183,6 +183,14 @@ public class TestCodeNativeWrapperTests
             "resolves the layout service and reads its path; creating it touches no file",
         [("Helmsman.Tests.Integration.EngineRegistrationTests", "AddHelmsmanServices_StillUsesAgentAncestors")] =
             "resolves the host guard's options from the server's registrations; nothing is called on any service",
+        [("Helmsman.Tests.Integration.EngineRegistrationTests", "AddHelmsmanEngine_RegistersEachOptionTypeOnce")] =
+            "counts the server's registrations per service type to compare them with the engine's; no container is built from them",
+        [("Helmsman.Tests.Integration.DependencyInjectionTests", "AddHelmsmanServices_WithAReader_ReadsEverySettingThroughIt")] =
+            "resolves each service that reads a setting, in a container of its own over a recording reader, and reads the " +
+            "settings it holds; nothing is called on them",
+        [("Helmsman.Tests.Integration.DependencyInjectionTests", "AddHelmsmanServices_WithoutAReader_IsTheSameRegistrationList")] =
+            "compares the overloads' registration lists and resolves the option singletons and the policy to read their " +
+            "settings; nothing is called on them",
         [("Helmsman.Tests.Integration.ProductionWiringTests", ".ctor")] =
             "the registrations of Program.cs, whose constructors it inspects and whose services, hosted services and tool, " +
             "resource and prompt classes it resolves or creates to read their fields; it calls nothing on them and starts nothing",
@@ -223,6 +231,12 @@ public class TestCodeNativeWrapperTests
             "appends one line to the test's own temporary folder; no tool runs",
         [("Helmsman.Tests.Integration.EngineRegistrationTests", "IHostGuard.IsHostProcess")] =
             "asks the own-process guard whether the test's own process is the host: it compares the process id and reads nothing",
+        [("Helmsman.Tests.Integration.EngineRegistrationTests", "ITargetPolicy.Evaluate")] =
+            "checks invented process names against the engine's deny and allow lists: it compares names and reads no window",
+        [("Helmsman.Tests.Integration.EngineRegistrationTests", "IInputSafetyInfo.Read")] =
+            "reads the host, the policy and the chords the engine was given",
+        [("Helmsman.Tests.Integration.EngineRegistrationTests", "IInputValidationService.ValidateExecutable")] =
+            "checks the scheme of an invented URI against the engine's allowed schemes: it reads the string only and launches nothing",
         [("Helmsman.Tests.Integration.DependencyInjectionTests", "ILayoutService.GetAllPresets")] =
             "lists the layout presets of the test's own temporary folder",
         [("Helmsman.Tests.Integration.DependencyInjectionTests", "ICdpService.GetPageTargetsAsync")] =

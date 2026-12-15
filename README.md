@@ -307,7 +307,8 @@ See [docs/TOOLS.md](docs/TOOLS.md) for complete documentation with examples.
 ## Configuration
 
 The server reads these environment variables when it starts (for example in the `env` block of the MCP
-server configuration). No tool argument can change them.
+server configuration). No tool argument can change them. The table applies to `helmsman.exe`; an app that
+[embeds the engine](#embedding-the-engine) reads them only when it sets `ReadEnvironment = true`.
 
 A variable set under its name from before release 4.0.0, `WAM_` and the same suffix (such as `WAM_DENY_PROCESSES`), is
 still read when its `HELMSMAN_` name is not set or is empty (white space only counts as empty); when both hold a value,
@@ -443,10 +444,21 @@ Presets are stored in `%LOCALAPPDATA%\Helmsman\layouts`, outside the plugin fold
 The tools, services and guards also ship as the NuGet package `Helmsman.Engine`, so another .NET app can host them in its own process:
 
 ```csharp
-services.AddHelmsmanEngine(new HelmsmanEngineOptions(auditFolder));
+services.AddHelmsmanEngine(new HelmsmanEngineOptions(auditFolder)
+{
+    SettingsSource = "MyApp settings",
+    TakeoverDetection = TakeoverMode.Warn,
+    PauseHotkey = PauseHotkeyOptions.ForChord("Ctrl+Alt+F12", "MyApp settings"),
+    DeniedProcesses = () => [.. TargetPolicySettings.DefaultDeniedProcesses, .. settings.BlockedApps],
+});
+services.AddMcpServer().AddHelmsmanTools(ToolsetSelection.Only(["get_server_info", "find_windows", "focus_window"]));
 ```
 
-An embedded engine treats only its own process as the host (the host guard protects your app's windows, also those another app's window owns, not the terminal of an agent), and honours the shared pause hotkey (Ctrl+Alt+Shift+Pause) like every Helmsman engine. `AddHelmsmanTools` stays public, so the app can serve the tools on its own in-process MCP server. Three conditions apply:
+An embedded engine reads no `HELMSMAN_*` or `WAM_*` environment variable unless `ReadEnvironment = true`, so the variables a user set for `helmsman.exe` do not change your app, its safety settings included. Every setting of the [Configuration](#configuration) table but the toolsets is an option of `HelmsmanEngineOptions`: `AuditFolder` (required), `LayoutsFolder`, `TakeoverDetection`, `PauseHotkey` (`PauseHotkeyOptions.ForChord` or `Off`), `DestructiveChords`, `AllowUserClipboard`, `AllowedProtocols`, `UiaEngine`, `UiaProviderContains`, `DeniedProcesses` and `AllowedProcesses`. An option left unset is the built-in default (with `ReadEnvironment`, the variable's value); an option you set always wins over the variable. `DeniedProcesses` is a function the engine calls at every target policy check, so a change your app makes applies at the next check; its list is taken as given (an empty list is no deny list; add `TargetPolicySettings.DefaultDeniedProcesses` to keep the defaults). `SettingsSource` is what `get_server_info` and `get_control_status` report as the source of your settings (the pause hotkey reports the source you give `ForChord` or `Off`), and what a refusal by your deny list names. An invalid value (a chord that is not one chord, a blocked URI scheme, a blank process name) makes `AddHelmsmanEngine` throw `ArgumentException`. The toolsets are the argument of `AddHelmsmanTools`: `ToolsetSelection.For` chooses toolsets as the variables do, and `ToolsetSelection.Only` serves exactly the tools it names, no other (not even `get_server_info` unless named, nor a tool a later release adds).
+
+Upgrading from 4.3.0: an embedded engine no longer reads the environment. If your app relied on a variable, set the option instead, or set `ReadEnvironment = true`. Registering your own `ITargetPolicy` or `TakeoverOptions` after `AddHelmsmanEngine` still works (a registration added afterwards wins), but `DeniedProcesses`, `AllowedProcesses` and `TakeoverDetection` now do the same, and passing a fake environment to `ToolsetSelection.FromEnvironment` can give way to `ToolsetSelection.For` or `Only`.
+
+An embedded engine treats only its own process as the host (the host guard protects your app's windows, also those another app's window owns, not the terminal of an agent), and honours the shared pause hotkey (Ctrl+Alt+Shift+Pause unless `PauseHotkey` says otherwise) like every Helmsman engine. `AddHelmsmanTools` stays public, so the app can serve the tools on its own in-process MCP server. Three conditions apply:
 
 - **Run the engine's hosted services.** The pause hotkey, sharing the pause with the other Helmsman engines on the desktop, and releasing held input on exit start in the engine's hosted services, not when the container is built. Register the engine on a Generic Host and start it (`Host.CreateApplicationBuilder()`, then `StartAsync` or `RunAsync`), or start every registered `IHostedService` yourself. With only `BuildServiceProvider()`, none of them is on and nothing logs it.
 - **Call the tools through an MCP server for the audit log.** The audit log in `auditFolder` is written by an MCP call filter, as are the input gate around tools that change which window is in front, the refusal of undeclared arguments and the error reporting. They apply to tool calls made through an MCP server built with `AddHelmsmanTools` (an in-process server counts). Calling a tool class or a service directly bypasses them; input itself still goes through the input session and its gate.

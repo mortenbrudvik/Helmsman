@@ -87,6 +87,8 @@ public class NamespaceDependencyTests
             ("Host", "the composition root: it registers every wrapper, service and tool, which is its job, not a layering violation"),
         ["Helmsman.Infrastructure.EngineRegistration"] =
             ("Host", "the embedder's composition root: it calls AddHelmsmanServices with the app's folders and the own-process host guard"),
+        ["Helmsman.Infrastructure.HelmsmanEngineOptions"] =
+            ("Host", "the embedder's options for that composition root: they take the option types it registers, of Models and Services"),
         ["Helmsman.ServerVersion"] =
             ("Infrastructure", "the version serverInfo reports, read from the server's and the MCP SDK's assemblies: MCP plumbing in the root namespace"),
     };

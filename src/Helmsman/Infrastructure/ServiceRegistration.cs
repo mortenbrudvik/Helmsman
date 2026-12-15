@@ -34,11 +34,38 @@ public static class ServiceRegistration
     public static IServiceCollection AddHelmsmanServices(
         this IServiceCollection services,
         Func<LayoutStorageOptions>? layoutStorage = null,
-        Func<AuditLogOptions>? auditLog = null)
+        Func<AuditLogOptions>? auditLog = null) =>
+        services.AddHelmsmanServices(layoutStorage, auditLog, environment: null);
+
+    /// <summary>
+    /// Registers the native wrappers, the services and the tool classes, all as singletons, reading every setting
+    /// (<see cref="SettingNames"/>) through <paramref name="environment"/>.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="layoutStorage">
+    /// Creates the layout storage options when <see cref="ILayoutService"/> is first resolved; null for
+    /// <see cref="LayoutStorageOptions.FromEnvironment"/> through <paramref name="environment"/>.
+    /// </param>
+    /// <param name="auditLog">
+    /// Creates the audit log's options when <see cref="IAuditLog"/> is first resolved; null for
+    /// <see cref="AuditLogOptions.FromEnvironment"/> through <paramref name="environment"/>.
+    /// </param>
+    /// <param name="environment">
+    /// Reads a variable by name, for every options class's FromEnvironment and for the old names get_server_info warns about
+    /// (<see cref="SettingNames.FindOld"/>); null reads the process environment, as helmsman.exe does. Each setting is read
+    /// when its service is first resolved. An app that embeds the engine passes one that returns null for every name
+    /// (<see cref="EngineRegistration.AddHelmsmanEngine(IServiceCollection, HelmsmanEngineOptions)"/>); tests pass one to
+    /// set variables without touching the process.
+    /// </param>
+    public static IServiceCollection AddHelmsmanServices(
+        this IServiceCollection services,
+        Func<LayoutStorageOptions>? layoutStorage,
+        Func<AuditLogOptions>? auditLog,
+        Func<string, string?>? environment)
     {
         ArgumentNullException.ThrowIfNull(services);
-        var createLayoutStorage = layoutStorage ?? (() => LayoutStorageOptions.FromEnvironment());
-        var createAuditLog = auditLog ?? (() => AuditLogOptions.FromEnvironment());
+        var createLayoutStorage = layoutStorage ?? (() => LayoutStorageOptions.FromEnvironment(environment));
+        var createAuditLog = auditLog ?? (() => AuditLogOptions.FromEnvironment(environment));
 
         // Services
         services.AddSingleton<INativeWindowWrapper, NativeWindowWrapper>();
@@ -84,7 +111,7 @@ public static class ServiceRegistration
         services.AddSingleton<IWindowCloseService, WindowCloseService>();
         // The URI schemes launch_application hands to their app (the built-in ones plus HELMSMAN_ALLOWED_PROTOCOLS), read once: the
         // validation enforces them, and get_server_info and the log at start report them
-        services.AddSingleton(_ => ProtocolAllowlist.FromEnvironment());
+        services.AddSingleton(_ => ProtocolAllowlist.FromEnvironment(environment));
         services.AddSingleton<IInputValidationService, InputValidationService>();
         services.AddSingleton<IBrowserDetectionService, BrowserDetectionService>();
         // The reading tools find a debug browser's port themselves (roadmap M5.3): its command line and the TCP table, both read
@@ -188,7 +215,7 @@ public static class ServiceRegistration
         // get_element_at_point); UiaWorker runs every UI Automation read under a deadline. The engine (roadmap M3.2):
         // the COM client (Uia3Tree) unless HELMSMAN_UIA_ENGINE=uia2 chooses the managed one (UiaTree); neither touches UI
         // Automation before its first read
-        services.AddSingleton(_ => UiaEngineOptions.FromEnvironment());
+        services.AddSingleton(_ => UiaEngineOptions.FromEnvironment(environment));
         services.AddSingleton<IUiaTree>(sp => sp.GetRequiredService<UiaEngineOptions>().Engine == UiaEngine.Uia2
             ? new UiaTree()
             : new Uia3Tree());
@@ -203,7 +230,7 @@ public static class ServiceRegistration
         // Element refs (roadmap M3.4): the read tools register the elements they return, find_ui_elements searches with
         // the provider evaluating its criteria, and the tools that act on a ref resolve it here. HELMSMAN_UIA_PROVIDER_CONTAINS=1
         // lets the UIA3 provider narrow a contains name search too (roadmap M3.F12; off until checked on a real desktop)
-        services.AddSingleton(_ => ProviderContainsOptions.FromEnvironment());
+        services.AddSingleton(_ => ProviderContainsOptions.FromEnvironment(environment));
         services.AddSingleton<IElementRegistry, ElementRegistry>();
         services.AddSingleton<IElementSearchService, ElementSearchService>();
         // The popups of a window (roadmap M3.5): find_ui_elements' windowAndPopups and desktop scopes, get_active_popups,
@@ -276,7 +303,7 @@ public static class ServiceRegistration
         services.AddSingleton<INativeSystemInfoWrapper, NativeSystemInfoWrapper>();
         // The settings still given under their names from before release 4.0.0, which get_server_info and the log at start
         // warn about (SettingNames)
-        services.AddSingleton(_ => SettingNames.FindOld());
+        services.AddSingleton(_ => SettingNames.FindOld(environment));
         // Logs the versions, the DPI awareness, the toolsets, and the clipboard and URI scheme settings in force
         services.AddHostedService(sp => new ServerStartupLog(
             sp.GetRequiredService<INativeSystemInfoWrapper>(),
@@ -310,8 +337,8 @@ public static class ServiceRegistration
         // The input guard (every input call, inside the input gate) and the target policy (input, close,
         // kill and window captures), both configured by the user in the server's environment
         services.AddSingleton<ITargetPolicy>(sp =>
-            new TargetPolicy(TargetPolicySettings.FromEnvironment(), sp.GetRequiredService<INativeWindowWrapper>()));
-        services.AddSingleton(_ => InputGuardOptions.FromEnvironment());
+            new TargetPolicy(TargetPolicySettings.FromEnvironment(environment), sp.GetRequiredService<INativeWindowWrapper>()));
+        services.AddSingleton(_ => InputGuardOptions.FromEnvironment(environment));
         services.AddSingleton<IInputTargetGuard, InputTargetGuard>();
         // allowHostTarget's question to the user (elicitation) before input reaches the agent's own host window
         services.AddSingleton<IHostTargetConfirmation, HostTargetConfirmation>();
@@ -320,7 +347,7 @@ public static class ServiceRegistration
 
         // The user's control over the server's input (roadmap M1.10): every batch goes through the input session,
         // and the pause hotkey (HELMSMAN_PAUSE_HOTKEY) runs on its own thread, started when the server starts
-        services.AddSingleton(_ => PauseHotkeyOptions.FromEnvironment());
+        services.AddSingleton(_ => PauseHotkeyOptions.FromEnvironment(environment));
         services.AddSingleton<INativeHotkeyWrapper, NativeHotkeyWrapper>();
         services.AddSingleton<IPauseHotkey, PauseHotkeyListener>();
         services.AddSingleton<IInputSession, InputSession>();
@@ -328,7 +355,7 @@ public static class ServiceRegistration
 
         // Takeover detection (roadmap M7.4, opt-in with HELMSMAN_TAKEOVER_DETECTION): low-level keyboard and mouse hooks on their own
         // thread, installed only while type_text, drag or run_steps runs; nothing is started with mode off
-        services.AddSingleton(_ => TakeoverOptions.FromEnvironment());
+        services.AddSingleton(_ => TakeoverOptions.FromEnvironment(environment));
         services.AddSingleton<INativeLowLevelInputWrapper, NativeLowLevelInputWrapper>();
         services.AddSingleton<ITakeoverMonitor, UserTakeoverMonitor>();
 
@@ -339,7 +366,7 @@ public static class ServiceRegistration
         services.AddSingleton<INativeClipboardWrapper, NativeClipboardWrapper>();
         services.AddSingleton<IClipboardOrigin>(sp => new ClipboardOrigin(
             sp.GetRequiredService<INativeClipboardWrapper>(), windows: sp.GetRequiredService<INativeWindowWrapper>()));
-        services.AddSingleton(_ => ClipboardOptions.FromEnvironment());
+        services.AddSingleton(_ => ClipboardOptions.FromEnvironment(environment));
         services.AddSingleton<IClipboardService, ClipboardService>();
         services.AddSingleton<IClipboardPasteGuard, ClipboardPasteGuard>();
         services.AddSingleton<IPasteClipboard, PasteClipboard>();

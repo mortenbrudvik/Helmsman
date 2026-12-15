@@ -159,6 +159,75 @@ public class ServerInfoToolContractTests
         toolsets.TryGetProperty("prompts", out _).Should().BeFalse();
     }
 
+    [Fact]
+    public async Task GetServerInfo_OfAnEngineConfiguredByOptions_ReportsTheOptionsSource_AndNoOldNameWarnings()
+    {
+        // Arrange - an engine an app configured in code, given an environment whose variables (old names and new) would change
+        // every setting and add warnings if the engine read them; get_server_info over the engine's own settings
+        const string source = "Glimt settings";
+        using var services = new ContractServices(ContractMode.Typical);
+        var environment = new Dictionary<string, string>
+        {
+            ["WAM_TOOLSETS"] = "all",
+            ["WAM_DENY_PROCESSES"] = "notepad",
+            ["HELMSMAN_DESTRUCTIVE_CHORDS"] = "^{NOPE}",
+            ["HELMSMAN_ALLOWED_PROTOCOLS"] = "javascript",
+            ["HELMSMAN_UIA_ENGINE"] = "uia9",
+            ["HELMSMAN_ALLOW_USER_CLIPBOARD"] = "maybe",
+        };
+        var engineServices = new ServiceCollection();
+        engineServices.AddLogging();
+        engineServices.AddHelmsmanEngine(
+            new HelmsmanEngineOptions(services.AuditFolder)
+            {
+                SettingsSource = source,
+                TakeoverDetection = TakeoverMode.Warn,
+                PauseHotkey = PauseHotkeyOptions.ForChord("Ctrl+Alt+F12", source),
+                DestructiveChords = ["^q"],
+                AllowUserClipboard = true,
+                AllowedProtocols = ["vscode"],
+                UiaEngine = UiaEngine.Uia3,
+                DeniedProcesses = () => ["KeePass"],
+            },
+            name => environment.GetValueOrDefault(name));
+        engineServices.AddSingleton(Permissive.Windows);
+        using var engine = engineServices.BuildServiceProvider();
+        await using var server = await InProcessMcpServer.StartAsync(
+            [], builder => builder.AddHelmsmanTools(ToolsetSelection.For()),
+            configureServices: host =>
+            {
+                services.Register(host);
+                var safety = new InputSafetyInfo(Permissive.HostGuard, engine.GetRequiredService<ITargetPolicy>(),
+                    engine.GetRequiredService<InputGuardOptions>());
+                var hotkey = new PauseHotkeyListener(new FakeHotkeyWrapper(), engine.GetRequiredService<PauseHotkeyOptions>());
+                host.AddSingleton<IServerInfoService>(sp => new ServerInfoService(
+                    services.SystemInfo.Object, services.SecurityProbe.Object, services.Monitors.Object, safety, services.Session,
+                    hotkey, services.Layouts.Object, services.NativeWindows.Object, sp.GetService<ToolsetSelection>(), services.Audit,
+                    engine.GetRequiredService<ClipboardOptions>(), engine.GetRequiredService<ProtocolAllowlist>(),
+                    engine.GetRequiredService<UiaEngineOptions>(), oldSettingNames: engine.GetRequiredService<OldSettingNames>()));
+            });
+
+        // Act
+        var info = Json(await server.CallToolAsync("get_server_info"));
+
+        // Assert - each setting given in code reports the app's source, and nothing names a variable the engine never read
+        var safetyInfo = info.GetProperty("safety");
+        safetyInfo.GetProperty("deniedProcesses").EnumerateArray().Select(e => e.GetString()).Should().Equal("KeePass");
+        safetyInfo.GetProperty("denyListSource").GetString().Should().Be(source);
+        safetyInfo.GetProperty("destructiveChords").EnumerateArray().Select(e => e.GetString()).Should().Equal("^q");
+        safetyInfo.GetProperty("destructiveChordSource").GetString().Should().Be(source);
+        safetyInfo.GetProperty("userClipboardAllowed").GetBoolean().Should().BeTrue();
+        safetyInfo.GetProperty("allowedProtocols").EnumerateArray().Select(e => e.GetString()).Should().Contain("vscode").And.NotContain("javascript");
+        var hotkeyInfo = info.GetProperty("input").GetProperty("hotkey");
+        hotkeyInfo.GetProperty("chord").GetString().Should().Be("Ctrl+Alt+F12");
+        hotkeyInfo.GetProperty("source").GetString().Should().Be(source);
+        info.GetProperty("uiAutomation").GetProperty("source").GetString().Should().Be(source);
+        info.GetProperty("toolsets").GetProperty("source").GetString().Should().Be(ToolsetSelection.OptionsSource);
+        var warnings = info.TryGetProperty("warnings", out var list) ? list.EnumerateArray().Select(w => w.GetString()!).ToList() : [];
+        warnings.Should().NotContain(w => w.Contains("WAM_") || w.Contains("HELMSMAN_"));
+        info.GetRawText().Should().NotContain("WAM_").And.NotContain("HELMSMAN_");
+    }
+
     private static IEnumerable<string?> Names(JsonElement toolsets, string member) =>
         toolsets.GetProperty(member).EnumerateArray().Select(e => e.GetString());
 

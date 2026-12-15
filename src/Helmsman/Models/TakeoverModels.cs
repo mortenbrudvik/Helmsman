@@ -43,6 +43,9 @@ public enum TakeoverState
 /// <summary>Takeover detection as get_control_status reports it (roadmap M7.4).</summary>
 /// <param name="Mode">off, warn or stop.</param>
 /// <param name="State">Whether it works now.</param>
-/// <param name="Source">Where the mode comes from: "default" or "HELMSMAN_TAKEOVER_DETECTION".</param>
+/// <param name="Source">
+/// Where the mode comes from: "default", "HELMSMAN_TAKEOVER_DETECTION", or the embedding app's source
+/// (HelmsmanEngineOptions.SettingsSource).
+/// </param>
 /// <param name="Error">Why the configured value was not used, or why the hooks could not be installed.</param>
 public sealed record TakeoverStatus(TakeoverMode Mode, TakeoverState State, string Source, string? Error = null);
