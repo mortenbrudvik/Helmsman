@@ -537,9 +537,22 @@ public class ToolsetSelectionTests
                 .Should().Equal([named], $"Only([{named}]) serves {named} alone");
         }
 
-        // A tool a later release adds, which no toolset names yet, is not served either
-        ToolsetSelection.Only(["find_windows"]).Serves("a_tool_of_a_later_release", readOnlyHint: true).Should().BeFalse();
+        // A later release's tool is in the catalog too (ToolsetContractTests keeps every served tool in a toolset), so an
+        // Only selection made today leaves it out
         Served(ToolsetSelection.Only(["LOOK_TOOL", "extra_tool"], Catalog)).Should().Equal("look_tool", "extra_tool");
+    }
+
+    [Fact]
+    public void Only_AToolTheCatalogDoesNotKnow_IsServed_AsByTheOtherSelections()
+    {
+        // An embedding app's own tool on the same MCP server is not the selection's to hide; Only still refuses to name one
+        var only = ToolsetSelection.Only(["look_tool"], Catalog);
+
+        only.Serves("my_app_tool", readOnlyHint: false).Should().BeTrue();
+        ToolsetSelection.For(catalog: Catalog).Serves("my_app_tool", readOnlyHint: false).Should().BeTrue();
+        Select().Serves("my_app_tool", readOnlyHint: false).Should().BeTrue();
+        FluentActions.Invoking(() => ToolsetSelection.Only(["look_tool", "my_app_tool"], Catalog))
+            .Should().Throw<ArgumentException>().WithMessage("'my_app_tool' is not a tool of this catalog.*");
     }
 
     [Fact]

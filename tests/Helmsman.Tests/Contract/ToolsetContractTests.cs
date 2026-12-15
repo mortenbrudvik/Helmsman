@@ -392,6 +392,31 @@ public class ToolsetContractTests
     }
 
     [Fact]
+    public async Task Only_KeepsTheAppsOwnTools_OnTheSameServer()
+    {
+        // An app that serves its own tools beside the engine's: Only chooses among the engine's tools and leaves the app's alone
+        var named = new[] { "find_windows", "get_server_info" };
+        using var services = new ContractServices(ContractMode.Typical);
+        await using var server = await InProcessMcpServer.StartAsync(
+            [],
+            builder => builder.WithTools<AppTools>().AddHelmsmanTools(ToolsetSelection.Only(named)),
+            configureServices: services.Register);
+
+        var tools = await server.Client.ListToolsAsync();
+        var result = await server.CallToolAsync("app_status");
+
+        tools.Select(t => t.Name).Should().BeEquivalentTo([.. named, "app_status"]);
+        result.IsError.Should().NotBe(true);
+    }
+
+    [McpServerToolType]
+    public sealed class AppTools
+    {
+        [McpServerTool(Name = "app_status", ReadOnly = true), Description("The embedding app's own tool.")]
+        public static string Status() => "ok";
+    }
+
+    [Fact]
     public void TheServer_ReadsTheToolsetsFromItsEnvironment_BeforeTheToolRegistrations()
     {
         var program = Snapshots.ReadNormalized(RepositoryFiles.PathOf("src", "Helmsman.Server", "Program.cs"))!;

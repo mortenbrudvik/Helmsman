@@ -19,7 +19,11 @@ public sealed class PauseHotkeyOptions
     /// <summary>The source of a chord that is not configured.</summary>
     public const string DefaultSource = "default";
 
-    /// <summary>The source of a chord given in code (<see cref="ForChord(string, string?)"/>, <see cref="Off"/>) without a source.</summary>
+    /// <summary>
+    /// "options": the source of a chord given in code (<see cref="ForChord(string, string?)"/>, <see cref="Off"/>) without a
+    /// source. An app that embeds the engine passes its own (HelmsmanEngineOptions.SettingsSource, "engine options" unless
+    /// the app names one) to report the same source as its other settings.
+    /// </summary>
     public const string OptionsSource = "options";
 
     private PauseHotkeyOptions(PauseHotkeyChord? chord, string source, string? warning)

@@ -152,15 +152,23 @@ public sealed record SafetySettingsInfo(
 /// </param>
 public sealed record ServerPathsInfo(string Layouts, string? AuditLog = null);
 
-/// <summary>The tools the server serves (HELMSMAN_TOOLSETS, HELMSMAN_EXCLUDE_TOOLS, HELMSMAN_READ_ONLY).</summary>
+/// <summary>
+/// The tools the server serves (HELMSMAN_TOOLSETS, HELMSMAN_EXCLUDE_TOOLS, HELMSMAN_READ_ONLY; for an engine an app embeds, the
+/// selection it made in code).
+/// </summary>
 /// <param name="Enabled">The toolsets served.</param>
-/// <param name="Disabled">The toolsets not served; HELMSMAN_TOOLSETS turns them on.</param>
+/// <param name="Disabled">
+/// The toolsets not served; HELMSMAN_TOOLSETS turns them on (for an engine an app embeds, the selection it made in code).
+/// </param>
 /// <param name="Source">
 /// "default", HELMSMAN_TOOLSETS, HELMSMAN_EXCLUDE_TOOLS (an entry it could not read left only the server toolset on), or "all";
 /// for an engine an app embeds, also "options" (toolsets the app chose in code) or "allow-list" (exactly the tools the app named).
 /// </param>
 /// <param name="ReadOnly">True when only tools annotated read-only are served.</param>
-/// <param name="ExcludedTools">Tools HELMSMAN_EXCLUDE_TOOLS leaves out.</param>
+/// <param name="ExcludedTools">
+/// Tools HELMSMAN_EXCLUDE_TOOLS leaves out; for an engine an app embeds, the tools its selection leaves out of the toolsets
+/// served ("allow-list": every tool of those toolsets the app did not name).
+/// </param>
 /// <param name="ServedTools">How many tools tools/list lists.</param>
 /// <param name="Moved">
 /// Where the tools that moved out of a toolset in force went (roadmap M6.1), one sentence per toolset that is off: for

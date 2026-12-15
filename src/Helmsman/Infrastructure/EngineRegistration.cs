@@ -15,7 +15,7 @@ namespace Helmsman.Infrastructure;
 /// <param name="AuditFolder">The folder for the audit log's daily .jsonl files.</param>
 public sealed record HelmsmanEngineOptions(string AuditFolder)
 {
-    /// <summary>What <see cref="SettingsSource"/> is unless the app names its own settings.</summary>
+    /// <summary>"engine options": what <see cref="SettingsSource"/> is unless the app names its own settings.</summary>
     public const string DefaultSettingsSource = "engine options";
 
     /// <summary>
@@ -28,7 +28,9 @@ public sealed record HelmsmanEngineOptions(string AuditFolder)
     /// True: settings left unset here are read from the HELMSMAN_* variables (and their WAM_* names from before release
     /// 4.0.0), as helmsman.exe reads them, and get_server_info warns about the old names. False (the default): no variable is
     /// read, so the variables a user set for helmsman.exe do not reconfigure the app, and every unset option is the built-in
-    /// default.
+    /// default. The toolset variables (HELMSMAN_TOOLSETS, HELMSMAN_EXCLUDE_TOOLS, HELMSMAN_READ_ONLY) are not covered either
+    /// way: the selection the app passes to <c>AddHelmsmanTools</c> decides, and only
+    /// <see cref="ToolsetSelection.FromEnvironment()"/> reads them.
     /// </summary>
     public bool ReadEnvironment { get; init; }
 
@@ -37,7 +39,9 @@ public sealed record HelmsmanEngineOptions(string AuditFolder)
     /// deny list, the destructive chords, takeover detection, the UI Automation engine; the pause hotkey reports the source
     /// given to <see cref="PauseHotkeyOptions.ForChord(string, string?)"/> or <see cref="PauseHotkeyOptions.Off"/>), and what
     /// a refusal by the deny list names: the app's own name for its settings, such as "Glimt settings". Default
-    /// <see cref="DefaultSettingsSource"/>.
+    /// <see cref="DefaultSettingsSource"/> ("engine options"). Not blank, not "default" and not a variable's name (a
+    /// HELMSMAN_ or WAM_ name): those are the sources of helmsman.exe's settings, and would make the app's list read as the
+    /// built-in one or a variable's.
     /// </summary>
     public string SettingsSource { get; init; } = DefaultSettingsSource;
 
@@ -87,11 +91,15 @@ public sealed record HelmsmanEngineOptions(string AuditFolder)
 
     /// <summary>
     /// The denied process names (image names, with or without a folder or ".exe"), read at every target policy check, so a
-    /// change the app makes applies at the next check. Taken as given: no "default" or "none" keyword; an empty list is no deny
-    /// list, and <see cref="TargetPolicySettings.DefaultDeniedProcesses"/> keeps the defaults (and with them the refusal of
-    /// Windows' "Open File - Security Warning" prompt). A function that throws, or returns null or a blank name, keeps the last
-    /// list read (the default list before the first) and logs a warning (<see cref="LiveTargetPolicy"/>). Null: the default
-    /// list, or HELMSMAN_DENY_PROCESSES with <see cref="ReadEnvironment"/>.
+    /// change the app makes applies from the next check; an operation already running may keep the list it started with (a
+    /// visual-change wait, for example, which can last up to a minute). The function is called several times per check, from
+    /// several threads at once: it must be cheap and thread-safe, such as a read of a field the app replaces. Taken as given:
+    /// no "default" or "none" keyword; an empty list is no deny list, and <see cref="TargetPolicySettings.DefaultDeniedProcesses"/>
+    /// keeps the defaults (and with them the refusal of Windows' "Open File - Security Warning" prompt). A function that
+    /// throws, or returns null or a list with a blank name, is found out at a check, not here: the last list read stays in
+    /// force and a warning is logged (<see cref="LiveTargetPolicy"/>); before the first list read, the default deny list and
+    /// the allow list (<see cref="AllowedProcesses"/>, or HELMSMAN_ALLOW_PROCESSES with <see cref="ReadEnvironment"/>) are in
+    /// force. Null: the default list, or HELMSMAN_DENY_PROCESSES with <see cref="ReadEnvironment"/>.
     /// </summary>
     public Func<IReadOnlyList<string>>? DeniedProcesses { get; init; }
 
@@ -118,7 +126,9 @@ public static class EngineRegistration
     /// An option left unset is the built-in default; with ReadEnvironment it is read from its variable, and an option that is
     /// set wins over the variable. Each option type is registered once, and a registration the app adds after this call (its
     /// own <see cref="ITargetPolicy"/> or <see cref="TakeoverOptions"/>, say) wins over the engine's, as the last registration
-    /// does. The toolsets are not an option: the app passes them to <c>AddHelmsmanTools</c>.</para>
+    /// does. The toolsets are not an option: the app passes them to <c>AddHelmsmanTools</c>, and ReadEnvironment does not
+    /// cover their variables (only <see cref="ToolsetSelection.FromEnvironment()"/> reads them). Either selection leaves the
+    /// app's own tools on the same MCP server served.</para>
     /// <para>The pause hotkey, the pause shared with the other engines on the desktop and the release of held input on exit
     /// start in the engine's hosted services: run them in a started Generic Host (<c>StartAsync</c> or <c>RunAsync</c>), or
     /// start every registered <c>IHostedService</c> yourself; a provider that is only built leaves them off.</para>
@@ -149,8 +159,11 @@ public static class EngineRegistration
     /// </example>
     /// <exception cref="ArgumentException">
     /// An option holds a value the engine cannot use: a destructive chord that is not one chord, a blocked or invalid URI
-    /// scheme, a blank allowed process name, an undefined takeover mode or UI Automation engine, or a blank
-    /// <see cref="HelmsmanEngineOptions.SettingsSource"/> or <see cref="HelmsmanEngineOptions.AuditFolder"/>.
+    /// scheme, a blank name in <see cref="HelmsmanEngineOptions.AllowedProcesses"/>, an undefined takeover mode or UI
+    /// Automation engine, a blank <see cref="HelmsmanEngineOptions.AuditFolder"/>, or a
+    /// <see cref="HelmsmanEngineOptions.SettingsSource"/> that is blank or one of helmsman.exe's sources. The
+    /// <see cref="HelmsmanEngineOptions.DeniedProcesses"/> function is not called here: a list it returns is checked at a
+    /// target policy check.
     /// </exception>
     public static IServiceCollection AddHelmsmanEngine(this IServiceCollection services, HelmsmanEngineOptions options) =>
         services.AddHelmsmanEngine(options, environment: null);
@@ -158,7 +171,8 @@ public static class EngineRegistration
     /// <summary>
     /// <see cref="AddHelmsmanEngine(IServiceCollection, HelmsmanEngineOptions)"/>, reading the variables through
     /// <paramref name="environment"/> (null: the process environment) when <see cref="HelmsmanEngineOptions.ReadEnvironment"/>
-    /// is true; it is never called when ReadEnvironment is false. Tests pass a reader to set variables without touching the process.
+    /// is true. When ReadEnvironment is false, <paramref name="environment"/> is ignored: it is never called, and no variable
+    /// is read. Tests pass a reader to set variables without touching the process.
     /// </summary>
     /// <exception cref="ArgumentException">As for <see cref="AddHelmsmanEngine(IServiceCollection, HelmsmanEngineOptions)"/>.</exception>
     public static IServiceCollection AddHelmsmanEngine(
@@ -170,6 +184,14 @@ public static class EngineRegistration
         if (string.IsNullOrWhiteSpace(options.SettingsSource))
         {
             throw new ArgumentException("SettingsSource must name where the settings come from.", nameof(options));
+        }
+
+        if (IsReservedSource(options.SettingsSource))
+        {
+            throw new ArgumentException(
+                $"SettingsSource '{options.SettingsSource}' is a source of helmsman.exe's settings (\"default\", or a " +
+                $"{SettingNames.Prefix} or {SettingNames.OldPrefix} variable's name): name the app's own settings instead.",
+                nameof(options));
         }
 
         var source = options.SettingsSource;
@@ -239,25 +261,47 @@ public static class EngineRegistration
                 return new LiveTargetPolicy(
                     () => Settings(fromVariables, denied, allowed, source),
                     sp.GetRequiredService<INativeWindowWrapper>(),
-                    sp.GetService<ILogger<LiveTargetPolicy>>());
+                    sp.GetService<ILogger<LiveTargetPolicy>>(),
+                    Fallback(fromVariables, denied, allowed));
             }));
         }
 
         if (options.ReadEnvironment)
         {
-            // The old names get_server_info warns about, without those of the settings given here, which no variable decides
+            // The old names get_server_info warns about, without those of the settings given here, which no variable decides,
+            // and without the toolset variables', unless the selection AddHelmsmanTools serves was read from them through this
+            // same environment: the engine itself never reads them
             var overridden = OverriddenSettings(options);
-            services.Replace(ServiceDescriptor.Singleton<OldSettingNames>(_ =>
+            services.Replace(ServiceDescriptor.Singleton<OldSettingNames>(sp =>
             {
+                var toolsetsRead = sp.GetService<ToolsetSelection>()?.WasReadThrough(reader) == true;
+                bool Read(string oldName)
+                {
+                    var name = NewNameOf(oldName);
+                    return !overridden.Contains(name) && (toolsetsRead || !ToolsetSettings.Contains(name));
+                }
+
                 var found = SettingNames.FindOld(reader);
-                return new OldSettingNames(
-                    found.ReadInstead.Where(name => !overridden.Contains(NewNameOf(name))).ToList(),
-                    found.Ignored.Where(name => !overridden.Contains(NewNameOf(name))).ToList());
+                return new OldSettingNames(found.ReadInstead.Where(Read).ToList(), found.Ignored.Where(Read).ToList());
             }));
         }
 
         return services;
     }
+
+    /// <summary>
+    /// True for a source helmsman.exe's settings have: "default" (in any case) or a name that starts with HELMSMAN_ or WAM_.
+    /// </summary>
+    private static bool IsReservedSource(string source)
+    {
+        var text = source.Trim();
+        return string.Equals(text, TargetPolicySettings.DefaultSource, StringComparison.OrdinalIgnoreCase) ||
+               text.StartsWith(SettingNames.Prefix, StringComparison.OrdinalIgnoreCase) ||
+               text.StartsWith(SettingNames.OldPrefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The settings of the toolset selection, which AddHelmsmanTools takes and the engine never reads itself.</summary>
+    private static readonly string[] ToolsetSettings = [SettingNames.Toolsets, SettingNames.ExcludeTools, SettingNames.ReadOnly];
 
     /// <summary>The engine's environment when <see cref="HelmsmanEngineOptions.ReadEnvironment"/> is false: no variable is set.</summary>
     private static string? NoEnvironment(string name) => null;
@@ -279,6 +323,24 @@ public static class EngineRegistration
         }
 
         return settings;
+    }
+
+    /// <summary>
+    /// The settings in force while <see cref="HelmsmanEngineOptions.DeniedProcesses"/> has not yet returned a list it can use:
+    /// the default deny list in place of the app's, and the allow list as configured (the app's, or the variable's), so a deny
+    /// list that cannot be read never lets the agent act on an app the allow list leaves out.
+    /// </summary>
+    private static TargetPolicySettings Fallback(
+        TargetPolicySettings fromVariables, Func<IReadOnlyList<string>>? denied, IReadOnlyList<string>? allowed)
+    {
+        var settings = denied == null
+            ? fromVariables
+            : fromVariables with
+            {
+                DeniedProcesses = TargetPolicySettings.DefaultDeniedProcesses,
+                DenyListSource = TargetPolicySettings.DefaultSource,
+            };
+        return allowed == null ? settings : settings with { AllowedProcesses = allowed };
     }
 
     /// <summary>The names as given, after checking that none is blank.</summary>

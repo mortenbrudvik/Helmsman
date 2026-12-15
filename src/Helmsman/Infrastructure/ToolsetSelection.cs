@@ -30,8 +30,11 @@ namespace Helmsman.Infrastructure;
 /// warnings say what was wrong, and tell the user; a server that refused to start would only show the client a failed
 /// connection, with the reason on a stderr the user may never see.
 /// An app that embeds the engine chooses in code instead: <see cref="For"/> takes toolsets, excluded tools and read-only mode
-/// as the variables do, and <see cref="Only"/> takes exactly the tools to serve. Both throw on a name the catalog does not
-/// know, since code that configures the engine should fail at once rather than serve less than it meant.
+/// as the variables do, and <see cref="Only"/> takes exactly the catalog's tools to serve. Both throw on a name the catalog
+/// does not know, since code that configures the engine should fail at once rather than serve less than it meant. No
+/// selection hides a tool the catalog does not know, such as an embedding app's own tool on the same MCP server. An embedded
+/// engine never reads the three variables itself, ReadEnvironment or not: the selection passed to AddHelmsmanTools decides,
+/// and only <see cref="FromEnvironment()"/> reads them.
 /// </summary>
 public sealed class ToolsetSelection
 {
@@ -45,10 +48,10 @@ public sealed class ToolsetSelection
     /// <summary>The <see cref="ToolsetsVariable"/> entry for every toolset.</summary>
     public const string AllKeyword = "all";
 
-    /// <summary>The <see cref="Source"/> of a selection made in code with <see cref="For"/>.</summary>
+    /// <summary>"options": the <see cref="Source"/> of a selection made in code with <see cref="For"/>.</summary>
     public const string OptionsSource = "options";
 
-    /// <summary>The <see cref="Source"/> of a selection made in code with <see cref="Only"/>.</summary>
+    /// <summary>"allow-list": the <see cref="Source"/> of a selection made in code with <see cref="Only"/>.</summary>
     public const string OnlySource = "allow-list";
 
     /// <summary>What the warnings of a selection made with <see cref="For"/> name as the setting they are about.</summary>
@@ -63,6 +66,12 @@ public sealed class ToolsetSelection
 
     /// <summary>The only tools served (<see cref="Only"/>), or null when the toolsets decide.</summary>
     private readonly HashSet<string>? _only;
+
+    /// <summary>True when <see cref="FromEnvironment(Func{string, string?}?, ToolsetCatalog)"/> made the selection.</summary>
+    private bool _readTheVariables;
+
+    /// <summary>The reader it read the variables through (null: the process environment).</summary>
+    private Func<string, string?>? _environment;
 
     /// <summary>
     /// A selection of <paramref name="enabled"/>, the toolsets in force: each factory adds the always-on toolset itself, but
@@ -198,10 +207,22 @@ public sealed class ToolsetSelection
 
         var readOnly = ReadReadOnly(SettingNames.Read(environment, ReadOnlyVariable), warnings);
         // The always-on toolset is served whatever the value names or removes
-        var selection = new ToolsetSelection(catalog, enabled.Append(catalog.AlwaysOn), source, excluded, readOnly, warnings);
+        var selection = new ToolsetSelection(catalog, enabled.Append(catalog.AlwaysOn), source, excluded, readOnly, warnings)
+        {
+            _readTheVariables = true,
+            _environment = environment,
+        };
         warnings.AddRange(selection.MovedWarnings(ToolsetsVariable));
         return selection;
     }
+
+    /// <summary>
+    /// True when the selection was read from the toolset variables through <paramref name="environment"/>, the same reader
+    /// (null: the process environment), so the old names of those variables in it were read: an embedded engine warns about
+    /// them only then (EngineRegistration), since it never reads them itself.
+    /// </summary>
+    internal bool WasReadThrough(Func<string, string?>? environment) =>
+        _readTheVariables && ReferenceEquals(_environment, environment);
 
     /// <summary>
     /// The selection an app that embeds the engine makes in code, as <see cref="ToolsetsVariable"/>,
@@ -262,12 +283,15 @@ public sealed class ToolsetSelection
     }
 
     /// <summary>
-    /// Exactly the tools <paramref name="toolNames"/> names, and no other, now or after a later release adds tools: not even
-    /// the always-served tool (get_server_info) unless it is named, and a tool that moved out of a toolset is served when it is
-    /// named, whatever toolset it came from. Read-only mode does not apply. For the reports (get_server_info, the log at start
-    /// and the line the server instructions get), <see cref="Enabled"/> is the toolsets that hold a named tool,
-    /// <see cref="Disabled"/> the others, and <see cref="ExcludedTools"/> the tools of <see cref="Enabled"/> that are not
-    /// named. <see cref="Source"/> is "allow-list".
+    /// Exactly the catalog's tools <paramref name="toolNames"/> names, and no other of them, now or after a later release adds
+    /// tools: not even the always-served tool (get_server_info) unless it is named, and a tool that moved out of a toolset is
+    /// served when it is named, whatever toolset it came from. A later release's tools are covered because every tool the
+    /// server registers is in <see cref="Toolsets.Server"/> (ToolsetContractTests keeps it so). A tool the catalog does not
+    /// know is not the selection's to hide, as for the other selections: the app's own tools on the same MCP server
+    /// (<c>WithTools&lt;MyAppTools&gt;()</c> beside <c>AddHelmsmanTools</c>) stay served. Read-only mode does not apply. For the
+    /// reports (get_server_info, the log at start and the line the server instructions get), <see cref="Enabled"/> is the
+    /// toolsets that hold a named tool, <see cref="Disabled"/> the others, and <see cref="ExcludedTools"/> the tools of
+    /// <see cref="Enabled"/> that are not named. <see cref="Source"/> is <see cref="OnlySource"/>, "allow-list".
     /// </summary>
     /// <param name="toolNames">The tools to serve, in any case.</param>
     /// <param name="catalog">The toolsets; <see cref="Toolsets.Server"/> when null.</param>
@@ -294,17 +318,17 @@ public sealed class ToolsetSelection
     }
 
     /// <summary>
-    /// True when the tool is served. A selection made with <see cref="Only"/> serves exactly the tools it names. Otherwise: it
-    /// is the catalog's always-served tool, or it is not excluded, it is annotated read-only when the selection is read-only,
-    /// and its toolset is enabled. A tool that no toolset names is not the toolsets' to hide (the production catalog names
-    /// every tool).
+    /// True when the tool is served. A tool that no toolset names is not the toolsets' to hide (the production catalog names
+    /// every tool; an embedding app's own tools on the same server are served). Of the catalog's tools, a selection made with
+    /// <see cref="Only"/> serves exactly those it names. Otherwise: it is the catalog's always-served tool, or it is not
+    /// excluded, it is annotated read-only when the selection is read-only, and its toolset is enabled.
     /// </summary>
     public bool Serves(string toolName, bool readOnlyHint)
     {
         ArgumentNullException.ThrowIfNull(toolName);
         if (_only != null)
         {
-            return _only.Contains(toolName);
+            return _only.Contains(toolName) || Catalog.ToolsetOf(toolName) == null;
         }
 
         if (string.Equals(toolName, Catalog.AlwaysServedTool, StringComparison.OrdinalIgnoreCase))

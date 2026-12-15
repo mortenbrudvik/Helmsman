@@ -220,11 +220,12 @@ public class EngineRegistrationTests : IDisposable
 
     [Theory]
     [MemberData(nameof(WithAndWithoutOptions))]
-    public void AddHelmsmanEngine_ByDefault_NeverReadsTheEnvironment(bool allOptions)
+    public void AddHelmsmanEngine_ByDefault_NeverCallsTheReaderItIsGiven(bool allOptions)
     {
-        // Arrange - a reader that records every name asked for. The overload without a reader passes the process environment
-        // in its place, which this cannot watch: that no other path reads a variable is SettingNamesArchitectureTests' (only
-        // SettingNames reads one) and this test's (every SettingNames read takes the reader)
+        // Arrange - a reader that records every name asked for. With ReadEnvironment false the engine puts a reader that finds
+        // no variable in its place, so this proves the reader is ignored while every service, tool class and setting is
+        // created. That no service reads the process environment instead (a null reader, a parameterless FromEnvironment) is
+        // ProcessEnvironmentReadsArchitectureTests'; that every setting is then its built-in default is the next test's
         var asked = new List<string>();
         var options = allOptions ? AllOptions() : new HelmsmanEngineOptions(AuditFolder);
         var services = new ServiceCollection();
@@ -244,7 +245,7 @@ public class EngineRegistrationTests : IDisposable
         policy.EvaluateFailClosed(["notepad"]);
 
         // Assert
-        asked.Should().BeEmpty("an engine with ReadEnvironment false reads no variable");
+        asked.Should().BeEmpty("an engine with ReadEnvironment false ignores the reader it is given");
     }
 
     [Fact]
@@ -349,14 +350,51 @@ public class EngineRegistrationTests : IDisposable
         // Act
         using var provider = Engine(options, Reader(OldVariables));
 
-        // Assert - the option is in force, another setting is still the variable's, and only the old names read are warned about
+        // Assert - the option is in force, another setting is still the variable's, and only the old names read are warned
+        // about: not the option's, not the audit folder's (always given), and not the toolsets' (no selection read them)
         AssertInForce(provider, option);
         provider.GetRequiredService<ClipboardOptions>().AllowUserClipboard.Should().Be(option != nameof(HelmsmanEngineOptions.AllowUserClipboard));
+        var notRead = new[] { setting, SettingNames.AuditPath, SettingNames.Toolsets, SettingNames.ExcludeTools, SettingNames.ReadOnly };
+        provider.GetRequiredService<OldSettingNames>().ReadInstead.Should().BeEquivalentTo(
+            SettingNames.All.Except(notRead).Select(SettingNames.OldNameOf));
+    }
+
+    [Theory]
+    [InlineData("the same reader", true)]
+    [InlineData("another reader", false)]
+    [InlineData("For", false)]
+    [InlineData("none", false)]
+    public void AddHelmsmanEngine_ReadEnvironment_WarnsAboutTheOldToolsetNames_OnlyWhenTheSelectionReadThem(string selection, bool warns)
+    {
+        // The engine never reads the toolset variables; ToolsetSelection.FromEnvironment does, through the reader it is given.
+        // Only a selection read through the engine's own environment makes WAM_TOOLSETS a name that was read
+        var environment = Reader(OldVariables);
+        using var provider = Engine(new HelmsmanEngineOptions(AuditFolder) { ReadEnvironment = true }, environment, services =>
+        {
+            ToolsetSelection? served = selection switch
+            {
+                "the same reader" => ToolsetSelection.FromEnvironment(environment, Toolsets.Server),
+                "another reader" => ToolsetSelection.FromEnvironment(Reader(OldVariables), Toolsets.Server),
+                "For" => ToolsetSelection.For(),
+                _ => null,
+            };
+            if (served != null)
+            {
+                services.AddMcpServer().AddHelmsmanTools(served);
+            }
+        });
+
         var old = provider.GetRequiredService<OldSettingNames>();
-        old.ReadInstead.Should().NotContain(SettingNames.OldNameOf(setting))
-            .And.NotContain(SettingNames.OldNameOf(SettingNames.AuditPath))
-            .And.Contain(SettingNames.OldNameOf(SettingNames.Toolsets));
-        old.ReadInstead.Should().HaveCount(SettingNames.All.Count - 2);
+
+        var toolsetNames = new[] { SettingNames.Toolsets, SettingNames.ExcludeTools, SettingNames.ReadOnly }.Select(SettingNames.OldNameOf);
+        if (warns)
+        {
+            old.ReadInstead.Should().Contain(toolsetNames);
+        }
+        else
+        {
+            old.ReadInstead.Should().NotContain(toolsetNames).And.Contain(SettingNames.OldNameOf(SettingNames.DenyProcesses));
+        }
     }
 
     [Theory]
@@ -468,6 +506,42 @@ public class EngineRegistrationTests : IDisposable
         calls.Should().BeGreaterThanOrEqualTo(5);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AddHelmsmanEngine_DeniedProcessesThatFail_KeepTheAllowList_AndTheDefaultDenyList(bool allowListFromTheVariable)
+    {
+        // Arrange - the app's deny list is not loaded yet at start (its settings object is still null), and the allow list is
+        // the app's or, with ReadEnvironment, HELMSMAN_ALLOW_PROCESSES
+        IReadOnlyList<string>? blocked = null;
+        var options = new HelmsmanEngineOptions(AuditFolder)
+        {
+            SettingsSource = Source,
+            DeniedProcesses = () => blocked ?? throw new InvalidOperationException("The app's settings are not loaded yet"),
+        };
+        options = allowListFromTheVariable
+            ? options with { ReadEnvironment = true }
+            : options with { AllowedProcesses = ["notepad", "KeePass"] };
+        var variables = new Dictionary<string, string> { [SettingNames.AllowProcesses] = "notepad, KeePass" };
+        using var provider = Engine(options, Reader(variables));
+        var policy = provider.GetRequiredService<ITargetPolicy>();
+
+        // Act & Assert - before the first list: the allow list holds, and so does the default deny list
+        policy.Evaluate(["cmd"]).Allowed.Should().BeFalse("cmd is not on the allow list, whatever the deny list does");
+        policy.Evaluate(["notepad"]).Allowed.Should().BeTrue();
+        policy.Evaluate(["KeePass"]).Allowed.Should().BeFalse("the default deny list holds until the app's list can be read");
+        policy.Settings.AllowedProcesses.Should().Equal("notepad", "KeePass");
+
+        // The app's list once it loads, then a failure: the last list and the allow list stay
+        blocked = ["notepad"];
+        policy.Evaluate(["notepad"]).Allowed.Should().BeFalse();
+        policy.Evaluate(["KeePass"]).Allowed.Should().BeTrue("the app's list replaced the default one");
+        blocked = null;
+        policy.Evaluate(["cmd"]).Allowed.Should().BeFalse("a later failure keeps the allow list too");
+        policy.Evaluate(["notepad"]).Allowed.Should().BeFalse("and the last deny list read");
+        policy.Settings.DenyListSource.Should().Be(Source);
+    }
+
     [Fact]
     public void AddHelmsmanEngine_ARegistrationAddedAfterwards_StillWins()
     {
@@ -494,6 +568,10 @@ public class EngineRegistrationTests : IDisposable
         { "'not a scheme'", options => options with { AllowedProtocols = ["not a scheme"] } },
         { "AllowedProcesses", options => options with { AllowedProcesses = ["notepad", " "] } },
         { "SettingsSource", options => options with { SettingsSource = " " } },
+        { "SettingsSource 'default'", options => options with { SettingsSource = "default" } },
+        { "SettingsSource 'Default'", options => options with { SettingsSource = "Default" } },
+        { "SettingsSource 'HELMSMAN_DENY_PROCESSES'", options => options with { SettingsSource = "HELMSMAN_DENY_PROCESSES" } },
+        { "SettingsSource 'WAM_DENY_PROCESSES'", options => options with { SettingsSource = "WAM_DENY_PROCESSES" } },
         { "42", options => options with { TakeoverDetection = (TakeoverMode)42 } },
         { "42", options => options with { UiaEngine = (UiaEngine)42 } },
     };

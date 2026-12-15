@@ -106,6 +106,34 @@ public class LiveTargetPolicyTests
     }
 
     [Fact]
+    public void AProviderThatThrowsAtFirst_UsesTheFallback_WithItsAllowList()
+    {
+        // The deny list cannot be read yet, but the allow list is known: it must hold, or the agent could act on any app
+        var fallback = new TargetPolicySettings(TargetPolicySettings.DefaultDeniedProcesses, ["notepad", "KeePass"], "default");
+        Exception? failure = new InvalidOperationException("not loaded yet");
+        var policy = new LiveTargetPolicy(
+            () => failure == null ? new TargetPolicySettings(["notepad"], ["notepad", "KeePass"], "Glimt settings") : throw failure,
+            _windows.Object, _logger, fallback);
+
+        // Before the first read: the fallback's lists
+        policy.Evaluate(["cmd"]).Allowed.Should().BeFalse("cmd is not on the fallback's allow list");
+        policy.Evaluate(["KeePass"]).Allowed.Should().BeFalse("the fallback's deny list is the default one");
+        policy.Evaluate(["notepad"]).Allowed.Should().BeTrue();
+        policy.Settings.Should().BeSameAs(fallback);
+
+        // A read, then a failure: the last lists read, allow list included
+        failure = null;
+        policy.Evaluate(["notepad"]).Allowed.Should().BeFalse();
+        failure = new InvalidOperationException("gone again");
+        policy.Evaluate(["cmd"]).Allowed.Should().BeFalse();
+        policy.Evaluate(["KeePass"]).Allowed.Should().BeTrue();
+        _logger.Entries.Should().HaveCount(2);
+        _logger.Entries[0].Message.Should().Contain("the fallback deny and allow lists");
+        FluentActions.Invoking(() => new LiveTargetPolicy(() => fallback, _windows.Object, null, fallback with { DeniedProcesses = null! }))
+            .Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
     public void SettingsWithANullList_AreReadAsAFailure()
     {
         // Settings built by hand with a null deny list cannot be checked: as unreadable as a function that throws
