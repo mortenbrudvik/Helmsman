@@ -229,6 +229,11 @@ public class TestCodeNativeWrapperTests
             "starts a record for an invented call: the window and process reads of its empty arguments find nothing",
         [("Helmsman.Tests.Integration.EngineRegistrationTests", "IAuditLog.EndAsync")] =
             "appends one line to the test's own temporary folder; no tool runs",
+        [("Helmsman.Tests.Integration.EngineRegistrationTests", "IEngineCalls.RunAsync")] =
+            "runs an invented call that returns a constant, without the input gate: the audit log reads no window for its " +
+            "arguments (a count) and appends one line to the test's own temporary folder",
+        [("Helmsman.Tests.Integration.EngineRegistrationTests", "AuditLog.WaitForPendingLines")] =
+            "waits for the audit log's writer to finish the line above; it reads and writes nothing else",
         [("Helmsman.Tests.Integration.EngineRegistrationTests", "IHostGuard.IsHostProcess")] =
             "asks the own-process guard whether the test's own process is the host: it compares the process id and reads nothing",
         [("Helmsman.Tests.Integration.EngineRegistrationTests", "ITargetPolicy.Evaluate")] =

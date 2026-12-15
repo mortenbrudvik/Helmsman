@@ -121,10 +121,14 @@ public static class EngineRegistration
     /// does. The toolsets are not an option: the app passes them to <c>AddHelmsmanTools</c>.</para>
     /// <para>The pause hotkey, the pause shared with the other engines on the desktop and the release of held input on exit
     /// start in the engine's hosted services: run them in a started Generic Host (<c>StartAsync</c> or <c>RunAsync</c>), or
-    /// start every registered <c>IHostedService</c> yourself; a provider that is only built leaves them off. The audit log, the
-    /// input gate around tools that change which window is in front, the refusal of undeclared arguments and the error
-    /// reporting are MCP call filters: they apply to tool calls made through an MCP server built with <c>AddHelmsmanTools</c>
-    /// (an in-process server counts), not to tool classes or services called directly.</para>
+    /// start every registered <c>IHostedService</c> yourself; a provider that is only built leaves them off.</para>
+    /// <para>Tool calls made through an MCP server built with <c>AddHelmsmanTools</c> (an in-process server counts) are audited
+    /// and gated by its call filters. A service the app calls directly is audited, and run inside the input gate when it asks
+    /// (holdInputGate, for IForegroundService, IApplicationLauncher and the window services, which do not take the gate
+    /// themselves), only through <see cref="IEngineCalls.RunAsync"/>; a bare direct call is neither. Its arguments are
+    /// summarized as a tool's: a string under a name the log keeps (<see cref="AuditRecord.NamedStringArguments"/>) is written as
+    /// it is, so pass text under <c>text</c> or <c>value</c>, or only its length. The refusal of undeclared arguments and the
+    /// error results stay MCP-only.</para>
     /// </remarks>
     /// <example>
     /// <code>
@@ -136,6 +140,11 @@ public static class EngineRegistration
     ///     DeniedProcesses = () => [.. TargetPolicySettings.DefaultDeniedProcesses, .. settings.BlockedApps],
     /// });
     /// services.AddMcpServer().AddHelmsmanTools(ToolsetSelection.Only(["get_server_info", "find_windows", "focus_window"]));
+    ///
+    /// // A direct call of IForegroundService through IEngineCalls (both resolved from the provider), audited and inside the gate
+    /// var focused = await calls.RunAsync("focus_window", new { windowHandle = window },
+    ///     _ => Task.FromResult(foreground.EnsureForeground(window)), cancellationToken,
+    ///     holdInputGate: true, outcome: o => new EngineCallOutcome(o.IsForeground, o.ErrorCode.ToString()));
     /// </code>
     /// </example>
     /// <exception cref="ArgumentException">

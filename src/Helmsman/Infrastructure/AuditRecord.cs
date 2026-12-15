@@ -157,7 +157,8 @@ public static partial class AuditRecord
             body == null ? null : Scalars(body, call.Tool),
             serverPid,
             call.RequestId,
-            body != null && body.TryGetPropertyValue("dropWindow", out var drop) && drop is JsonObject dropWindow ? Window(dropWindow) : null);
+            body != null && body.TryGetPropertyValue("dropWindow", out var drop) && drop is JsonObject dropWindow ? Window(dropWindow) : null,
+            call.Via);
     }
 
     /// <summary>The entry as one line of JSON, without the line break.</summary>

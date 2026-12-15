@@ -83,6 +83,27 @@ public class EngineRegistrationTests : IDisposable
     }
 
     [Fact]
+    public async Task AddHelmsmanEngine_ADirectCall_IsWrittenToTheGivenAuditFolder()
+    {
+        // An invented call that returns a constant: it touches no window, and takes no gate
+        using var provider = BuildEngine();
+        var calls = provider.GetRequiredService<IEngineCalls>();
+        var folder = Path.Combine(_root, "audit");
+
+        var result = await calls.RunAsync("engine_registration_check", new { count = 3 },
+            _ => Task.FromResult(new { Success = true }), CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        ((AuditLog)provider.GetRequiredService<IAuditLog>()).WaitForPendingLines(TimeSpan.FromSeconds(10)).Should().BeTrue();
+        var line = Directory.GetFiles(folder, "*.jsonl").SelectMany(File.ReadAllLines).Should().ContainSingle().Subject;
+        using var json = System.Text.Json.JsonDocument.Parse(line);
+        json.RootElement.GetProperty("tool").GetString().Should().Be("engine_registration_check");
+        json.RootElement.GetProperty("outcome").GetString().Should().Be(AuditOutcome.Ok);
+        json.RootElement.GetProperty("via").GetString().Should().Be(AuditVia.Direct);
+        json.RootElement.GetProperty("args").GetProperty("count").GetInt32().Should().Be(3);
+    }
+
+    [Fact]
     public void AddHelmsmanEngine_ResolvedHostGuard_RunsInOwnProcessMode()
     {
         using var provider = BuildEngine();

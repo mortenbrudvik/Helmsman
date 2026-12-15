@@ -67,4 +67,10 @@ public sealed record AuditCall(
     /// <see cref="Windows"/> (read before the call) is taken from there first.
     /// </summary>
     public ConcurrentDictionary<long, Models.AuditTarget> ResolvedWindows { get; } = new();
+
+    /// <summary>
+    /// How the call was made when not through an MCP server: <see cref="Models.AuditVia.Direct"/> for an embedding app's direct
+    /// call of an engine service (<see cref="Infrastructure.EngineCalls"/>). Null for a tool call, whose line has no via.
+    /// </summary>
+    public string? Via { get; init; }
 }

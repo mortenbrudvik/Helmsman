@@ -30,6 +30,10 @@ namespace Helmsman.Models;
 /// <param name="ServerPid">The server's process ID: several servers can write the same day's file.</param>
 /// <param name="RequestId">The JSON-RPC request ID, as the server's stderr call log names it.</param>
 /// <param name="DropWindow">drag (roadmap M4.3): the window at the drop point, where the drop went or would have gone.</param>
+/// <param name="Via">
+/// <see cref="AuditVia.Direct"/> for a call an embedding app made directly, not through an MCP server; null (left out of the
+/// line) for a tool call.
+/// </param>
 public sealed record AuditEntry(
     DateTimeOffset Ts,
     string Tool,
@@ -43,7 +47,8 @@ public sealed record AuditEntry(
     JsonObject? Result,
     int ServerPid,
     string? RequestId,
-    AuditTarget? DropWindow = null);
+    AuditTarget? DropWindow = null,
+    string? Via = null);
 
 /// <summary>A window, process or program in an <see cref="AuditEntry"/>; what is unknown is left out.</summary>
 /// <param name="Handle">The window handle.</param>
@@ -115,4 +120,11 @@ public static class AuditOutcome
     public const string Error = "error";
     public const string Cancelled = "cancelled";
     public const string ProtocolError = "protocolError";
+}
+
+/// <summary>How the call of an <see cref="AuditEntry"/> was made, when it was not a tool call through an MCP server.</summary>
+public static class AuditVia
+{
+    /// <summary>An embedding app called an engine service directly, through <c>IEngineCalls.RunAsync</c>.</summary>
+    public const string Direct = "direct";
 }

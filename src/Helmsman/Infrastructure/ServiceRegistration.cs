@@ -333,6 +333,8 @@ public static class ServiceRegistration
         // The audit log of input and destructive actions (roadmap M2.17), written by AuditLogToolFilter
         services.AddSingleton<IAuditLog>(sp => new AuditLog(
             createAuditLog(), sp.GetRequiredService<INativeWindowWrapper>(), TimeProvider.System, sp.GetService<ILogger<AuditLog>>()));
+        // An embedding app's direct calls of the services, audited (and gated when asked) as the tool calls are by the filters
+        services.AddSingleton<IEngineCalls, EngineCalls>();
 
         // The input guard (every input call, inside the input gate) and the target policy (input, close,
         // kill and window captures), both configured by the user in the server's environment

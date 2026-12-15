@@ -475,6 +475,29 @@ public class AuditRecordTests
     }
 
     [Fact]
+    public void ALineOfAnMcpCall_HasNoVia()
+    {
+        var entry = Build(Call("click", new { x = 1, y = 2 }), Result(new { success = true }));
+
+        entry.Via.Should().BeNull();
+        using var json = JsonDocument.Parse(AuditRecord.ToJsonLine(entry));
+        json.RootElement.TryGetProperty("via", out _).Should().BeFalse("a tool call's line is as it was before direct calls");
+    }
+
+    [Fact]
+    public void ALineOfADirectCall_SaysViaDirect()
+    {
+        var call = Call("focus_window", new { windowHandle = 100 }) with { Via = AuditVia.Direct };
+
+        var entry = Build(call, Result(new { success = true }));
+
+        entry.Via.Should().Be("direct");
+        using var json = JsonDocument.Parse(AuditRecord.ToJsonLine(entry));
+        json.RootElement.GetProperty("via").GetString().Should().Be("direct");
+        json.RootElement.GetProperty("tool").GetString().Should().Be("focus_window");
+    }
+
+    [Fact]
     public void ATitleWithLineBreaks_StaysOnOneLine()
     {
         var entry = Build(Call("click", new { x = 1, y = 2 }),

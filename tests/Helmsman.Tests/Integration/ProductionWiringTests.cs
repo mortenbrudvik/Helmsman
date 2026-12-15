@@ -229,6 +229,14 @@ public sealed class ProductionWiringTests : IDisposable
     }
 
     [Fact]
+    public void TheDirectCallRunner_IsServed()
+    {
+        // An embedding app resolves it to audit, and gate, its direct calls of the services; no filter or constructor takes it
+        _isService.IsService(typeof(IEngineCalls)).Should().BeTrue();
+        _provider.GetRequiredService<IEngineCalls>().Should().BeOfType<EngineCalls>();
+    }
+
+    [Fact]
     public void TheNotServedList_NamesOnlyTypesTheContainerReallyDoesNotServe()
     {
         // An entry for a type that is now registered would hide nothing, but would leave a stale reason behind

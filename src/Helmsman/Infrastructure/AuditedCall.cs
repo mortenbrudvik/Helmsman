@@ -5,9 +5,10 @@ using Helmsman.Services.Interfaces;
 namespace Helmsman.Infrastructure;
 
 /// <summary>
-/// The audited region of one call (roadmap M2.17), out of the MCP audit filter (<see cref="AuditLogToolFilter"/>), so that
-/// every caller writes its line the same way: the record is started before the call (its targets are read then), the call
-/// runs under <see cref="AuditScope"/>, and the record is finished with how the call ended.
+/// The audited region of one call (roadmap M2.17), shared by the MCP audit filter (<see cref="AuditLogToolFilter"/>) and an
+/// embedding app's direct calls (<see cref="EngineCalls"/>), so that both write their line the same way: the record is started
+/// before the call (its targets are read then), the call runs under <see cref="AuditScope"/>, and the record is finished with
+/// how the call ended.
 /// </summary>
 /// <remarks>
 /// An audit log that breaks its contract never breaks or fails the call: a record that cannot be started leaves the call

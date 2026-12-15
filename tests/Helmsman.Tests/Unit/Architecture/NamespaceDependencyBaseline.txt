@@ -203,6 +203,7 @@ Services.ServerStartupLog -> ModelContextProtocol.Server.McpServerTool
 
 ## Infrastructure -> Services: use the ports of the input gate and audit log, and let a service behind a port parse and guard keys for StepRunner (KeySpecParser, PressKeysParser, SendKeysParser, HostGuard and the rest)
 Infrastructure.AuditedCall -> Services.AuditLog  # moved out of AuditLogToolFilter when the audited region was shared; the same dependency it had
+Infrastructure.EngineCalls -> Services.InputGate  # holds the gate for a direct call as run_steps does (HeldByThisFlow, a bound Lease); the gate has no port yet
 Infrastructure.InputGateToolFilter -> Services.InputGate
 Infrastructure.StepRunner -> Services.CaptureOutputMode
 Infrastructure.StepRunner -> Services.DestructiveChord
