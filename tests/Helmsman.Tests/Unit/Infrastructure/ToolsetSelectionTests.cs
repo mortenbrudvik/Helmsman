@@ -446,6 +446,152 @@ public class ToolsetSelectionTests
 
     #endregion
 
+    #region Chosen in code by an app that embeds the engine (For, Only)
+
+    [Fact]
+    public void For_Nothing_ServesTheDefaultToolsets()
+    {
+        var selection = ToolsetSelection.For(catalog: Catalog);
+
+        selection.Enabled.Should().Equal("core", "basic");
+        selection.Disabled.Should().Equal("extra");
+        selection.Source.Should().Be(ToolsetSelection.OptionsSource);
+        selection.ReadOnly.Should().BeFalse();
+        selection.ExcludedTools.Should().BeEmpty();
+        selection.Warnings.Should().BeEmpty();
+        Served(selection).Should().Equal("info_tool", "look_tool", "act_tool");
+
+        // The server's catalog by default: the tools helmsman.exe serves when no variable is set
+        var server = ToolsetSelection.For();
+        var unset = ToolsetSelection.FromEnvironment(_ => null, Toolsets.Server);
+        server.Enabled.Should().Equal(unset.Enabled);
+        Served(server, Toolsets.Server).Should().Equal(Served(unset, Toolsets.Server));
+        server.Moved.Should().HaveSameCount(unset.Moved).And.AllSatisfy(note => note.Should().NotContain("HELMSMAN_"));
+    }
+
+    [Fact]
+    public void For_NamedToolsets_ServeThoseAndTheAlwaysOnOne()
+    {
+        var extra = ToolsetSelection.For(["EXTRA"], catalog: Catalog);
+        var basic = ToolsetSelection.For(["basic"], excludedTools: ["act_tool", "info_tool"], catalog: WithInfoTool);
+
+        extra.Enabled.Should().Equal("core", "extra");
+        Served(extra).Should().Equal("info_tool", "extra_tool");
+        basic.Enabled.Should().Equal("core", "basic");
+        basic.ExcludedTools.Should().Equal("act_tool");
+        Served(basic, WithInfoTool).Should().Equal("info_tool", "look_tool");
+        basic.Warnings.Should().ContainSingle().Which.Should().StartWith("ToolsetSelection.For: 'info_tool' is always served");
+        basic.InstructionsNote.Should().Contain("act_tool");
+        ToolsetSelection.For([], catalog: Catalog).Enabled.Should().Equal("core");
+    }
+
+    [Theory]
+    [InlineData(new[] { "nope" }, null, "'nope' is not a toolset")]
+    [InlineData(new[] { "default" }, null, "'default' is not a toolset")]
+    [InlineData(new[] { "+extra", "-basic" }, null, "'+extra', '-basic' are not toolsets")]
+    [InlineData(null, new[] { "look_tool", "nope_tool" }, "'nope_tool' (excluded) is not a tool or toolset")]
+    [InlineData(new[] { "nope" }, new[] { "" }, "'nope' is not a toolset; '' (excluded) is not a tool or toolset")]
+    public void For_AnUnknownToolsetOrTool_Throws(string[]? toolsets, string[]? excluded, string message)
+    {
+        // Code fails at once: the variables' fail-closed readings are for a user's typo, not for an app's build
+        var act = () => ToolsetSelection.For(toolsets, excluded, catalog: Catalog);
+
+        act.Should().Throw<ArgumentException>().WithMessage($"{message}*");
+    }
+
+    [Theory]
+    [InlineData("deprecated", null)]
+    [InlineData(null, "click")]
+    public void For_ARetiredName_Throws(string? toolset, string? excluded)
+    {
+        // A name a major release removed is read as excluded already by the variables; in code it is an unknown name
+        Toolsets.Server.IsRetired((toolset ?? excluded)!).Should().BeTrue();
+
+        var act = () => ToolsetSelection.For(toolset == null ? null : [toolset], excluded == null ? null : [excluded]);
+
+        act.Should().Throw<ArgumentException>().WithMessage($"*'{toolset ?? excluded}'*");
+    }
+
+    [Fact]
+    public void For_ReadOnly_ServesOnlyReadOnlyTools()
+    {
+        var selection = ToolsetSelection.For(readOnly: true, catalog: WithInfoTool);
+
+        selection.ReadOnly.Should().BeTrue();
+        selection.Serves("look_tool", readOnlyHint: true).Should().BeTrue();
+        selection.Serves("act_tool", readOnlyHint: false).Should().BeFalse();
+        selection.Serves("info_tool", readOnlyHint: false).Should().BeTrue("the always-served tool is served in read-only mode too");
+        selection.InstructionsNote.Should().Contain("read-only mode");
+    }
+
+    [Fact]
+    public void Only_ServesExactlyTheNamedTools()
+    {
+        // Over every tool of the server's catalog, with either annotation: one named tool is the only one served
+        var tools = Toolsets.Server.ToolNames.ToList();
+        foreach (var named in tools)
+        {
+            var selection = ToolsetSelection.Only([named]);
+
+            tools.Where(tool => selection.Serves(tool, readOnlyHint: false) || selection.Serves(tool, readOnlyHint: true))
+                .Should().Equal([named], $"Only([{named}]) serves {named} alone");
+        }
+
+        // A tool a later release adds, which no toolset names yet, is not served either
+        ToolsetSelection.Only(["find_windows"]).Serves("a_tool_of_a_later_release", readOnlyHint: true).Should().BeFalse();
+        Served(ToolsetSelection.Only(["LOOK_TOOL", "extra_tool"], Catalog)).Should().Equal("look_tool", "extra_tool");
+    }
+
+    [Fact]
+    public void Only_DoesNotServeTheAlwaysServedTool_UnlessNamed()
+    {
+        ToolsetSelection.Only(["look_tool"], WithInfoTool).Serves("info_tool", readOnlyHint: true).Should().BeFalse();
+        ToolsetSelection.Only(["look_tool", "info_tool"], WithInfoTool).Serves("info_tool", readOnlyHint: true).Should().BeTrue();
+        ToolsetSelection.Only(["find_windows"]).Serves("get_server_info", readOnlyHint: true).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Only_ANameNotInTheCatalog_Throws_NamingIt()
+    {
+        // A toolset's name is not a tool's: Only takes tools
+        var act = () => ToolsetSelection.Only(["look_tool", "nope", "basic", " "], Catalog);
+
+        act.Should().Throw<ArgumentException>().WithMessage("'nope', 'basic', ' ' are not tools of this catalog.*");
+        FluentActions.Invoking(() => ToolsetSelection.Only(["click"])).Should().Throw<ArgumentException>().WithMessage("'click' is not a tool*");
+    }
+
+    [Fact]
+    public void Only_ReportsTheToolsetsOfItsTools_AndTheRestOfThemAsExcluded()
+    {
+        // get_server_info and the instructions line report it as a selection of toolsets, so they stay true
+        var selection = ToolsetSelection.Only(["look_tool"], Catalog);
+
+        selection.Enabled.Should().Equal("basic");
+        selection.Disabled.Should().Equal("core", "extra");
+        selection.ExcludedTools.Should().Equal("act_tool");
+        selection.Source.Should().Be(ToolsetSelection.OnlySource);
+        selection.ReadOnly.Should().BeFalse();
+        selection.Moved.Should().BeNull();
+        selection.Warnings.Should().BeEmpty();
+        selection.InstructionsNote.Should().Contain("the toolset core").And.Contain("the tool act_tool");
+        ToolsetSelection.Only([], Catalog).Enabled.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Only_AMovedTool_IsServedWhenNamed()
+    {
+        // The toolset it moved out of need not be on: the app named the tool, not a toolset
+        var selection = ToolsetSelection.Only(["batch_act", "old_look"], WithMoves);
+
+        Served(selection, WithMoves).Should().Equal("batch_act", "old_look");
+        selection.Enabled.Should().Equal("batch", "old");
+        selection.ExcludedTools.Should().Equal("old_act");
+        selection.Moved.Should().BeNull();
+        selection.Warnings.Should().BeEmpty();
+    }
+
+    #endregion
+
     private static IEnumerable<string> Served(ToolsetSelection selection, ToolsetCatalog? catalog = null) =>
         (catalog ?? Catalog).Toolsets.SelectMany(t => t.Tools).Where(tool => selection.Serves(tool, readOnlyHint: false));
 }

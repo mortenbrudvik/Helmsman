@@ -380,6 +380,18 @@ public class ToolsetContractTests
     }
 
     [Fact]
+    public async Task Only_ToolsList_IsExactlyTheNames()
+    {
+        // An app that embeds the engine names the tools it serves: tools/list lists those and no other, not even get_server_info
+        var named = new[] { "find_windows", "get_window_info", "set_windows_bounds_batch" };
+        await using var server = await InProcessMcpServer.StartAsync([], builder => builder.AddHelmsmanTools(ToolsetSelection.Only(named)));
+
+        var tools = await server.Client.ListToolsAsync();
+
+        tools.Select(t => t.Name).Should().BeEquivalentTo(named);
+    }
+
+    [Fact]
     public void TheServer_ReadsTheToolsetsFromItsEnvironment_BeforeTheToolRegistrations()
     {
         var program = Snapshots.ReadNormalized(RepositoryFiles.PathOf("src", "Helmsman.Server", "Program.cs"))!;

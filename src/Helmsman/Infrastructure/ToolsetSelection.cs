@@ -29,6 +29,9 @@ namespace Helmsman.Infrastructure;
 /// always-on toolset is served. An unknown <c>+name</c> is ignored: it only asked for more. The agent can still call get_server_info, whose
 /// warnings say what was wrong, and tell the user; a server that refused to start would only show the client a failed
 /// connection, with the reason on a stderr the user may never see.
+/// An app that embeds the engine chooses in code instead: <see cref="For"/> takes toolsets, excluded tools and read-only mode
+/// as the variables do, and <see cref="Only"/> takes exactly the tools to serve. Both throw on a name the catalog does not
+/// know, since code that configures the engine should fail at once rather than serve less than it meant.
 /// </summary>
 public sealed class ToolsetSelection
 {
@@ -42,6 +45,15 @@ public sealed class ToolsetSelection
     /// <summary>The <see cref="ToolsetsVariable"/> entry for every toolset.</summary>
     public const string AllKeyword = "all";
 
+    /// <summary>The <see cref="Source"/> of a selection made in code with <see cref="For"/>.</summary>
+    public const string OptionsSource = "options";
+
+    /// <summary>The <see cref="Source"/> of a selection made in code with <see cref="Only"/>.</summary>
+    public const string OnlySource = "allow-list";
+
+    /// <summary>What the warnings of a selection made with <see cref="For"/> name as the setting they are about.</summary>
+    private const string ForName = "ToolsetSelection.For";
+
     private static readonly char[] Separators = [',', ';', ' ', '\t', '\r', '\n'];
     private static readonly string[] OnValues = ["1", "true", "yes", "on"];
     private static readonly string[] OffValues = ["0", "false", "no", "off"];
@@ -49,16 +61,24 @@ public sealed class ToolsetSelection
     private readonly HashSet<string> _enabled;
     private readonly HashSet<string> _excluded;
 
+    /// <summary>The only tools served (<see cref="Only"/>), or null when the toolsets decide.</summary>
+    private readonly HashSet<string>? _only;
+
+    /// <summary>
+    /// A selection of <paramref name="enabled"/>, the toolsets in force: each factory adds the always-on toolset itself, but
+    /// <see cref="Only"/>, which serves <paramref name="only"/> and nothing else.
+    /// </summary>
     private ToolsetSelection(
         ToolsetCatalog catalog,
         IEnumerable<string> enabled,
         string source,
         IReadOnlyList<string> excludedTools,
         bool readOnly,
-        IReadOnlyList<string> warnings)
+        IReadOnlyList<string> warnings,
+        HashSet<string>? only = null)
     {
         Catalog = catalog;
-        _enabled = new HashSet<string>(enabled, StringComparer.OrdinalIgnoreCase) { catalog.AlwaysOn };
+        _enabled = new HashSet<string>(enabled, StringComparer.OrdinalIgnoreCase);
         Enabled = catalog.Toolsets.Select(t => t.Name).Where(_enabled.Contains).ToList();
         Disabled = catalog.Toolsets.Select(t => t.Name).Where(name => !_enabled.Contains(name)).ToList();
         Source = source;
@@ -66,7 +86,8 @@ public sealed class ToolsetSelection
         _excluded = new HashSet<string>(excludedTools, StringComparer.OrdinalIgnoreCase);
         ReadOnly = readOnly;
         Warnings = warnings;
-        Moved = MovedNotes();
+        _only = only;
+        Moved = only == null ? MovedNotes() : null;
     }
 
     /// <summary>The toolsets the selection was made from.</summary>
@@ -80,11 +101,15 @@ public sealed class ToolsetSelection
 
     /// <summary>
     /// "default" (<see cref="ToolsetsVariable"/> not set), <see cref="ToolsetsVariable"/>, <see cref="ExcludeToolsVariable"/>
-    /// (an entry it could not read left only the always-on toolset on), or "all" (<see cref="All"/>).
+    /// (an entry it could not read left only the always-on toolset on), "all" (<see cref="All"/>), "options" (<see cref="For"/>)
+    /// or "allow-list" (<see cref="Only"/>).
     /// </summary>
     public string Source { get; }
 
-    /// <summary>The tools <see cref="ExcludeToolsVariable"/> leaves out, as the catalog names them.</summary>
+    /// <summary>
+    /// The tools <see cref="ExcludeToolsVariable"/> (or <see cref="For"/>'s excludedTools) leaves out, as the catalog names them;
+    /// for <see cref="Only"/>, the tools of the toolsets in force that it does not name.
+    /// </summary>
     public IReadOnlyList<string> ExcludedTools { get; }
 
     /// <summary>True when only the tools annotated readOnlyHint are served (<see cref="ReadOnlyVariable"/>).</summary>
@@ -160,7 +185,8 @@ public sealed class ToolsetSelection
 
         var warnings = new List<string>();
         var (enabled, source) = ReadToolsets(SettingNames.Read(environment, ToolsetsVariable), catalog, warnings);
-        var (excluded, unreadable) = ReadExcludedTools(SettingNames.Read(environment, ExcludeToolsVariable), catalog, warnings);
+        var (excluded, unreadable) = ReadExcludedTools(Split(SettingNames.Read(environment, ExcludeToolsVariable)), catalog, warnings,
+            ExcludeToolsVariable);
         if (unreadable.Count > 0)
         {
             // Fail closed, as for an unknown -name of HELMSMAN_TOOLSETS: the entry was meant to remove a tool or toolset
@@ -171,19 +197,116 @@ public sealed class ToolsetSelection
         }
 
         var readOnly = ReadReadOnly(SettingNames.Read(environment, ReadOnlyVariable), warnings);
-        var selection = new ToolsetSelection(catalog, enabled, source, excluded, readOnly, warnings);
-        warnings.AddRange(selection.MovedWarnings());
+        // The always-on toolset is served whatever the value names or removes
+        var selection = new ToolsetSelection(catalog, enabled.Append(catalog.AlwaysOn), source, excluded, readOnly, warnings);
+        warnings.AddRange(selection.MovedWarnings(ToolsetsVariable));
         return selection;
     }
 
     /// <summary>
-    /// True when the tool is served: it is the catalog's always-served tool, or it is not excluded, it is annotated
-    /// read-only when the selection is read-only, and its toolset is enabled. A tool that no toolset names is not the toolsets' to hide (the production catalog names
+    /// The selection an app that embeds the engine makes in code, as <see cref="ToolsetsVariable"/>,
+    /// <see cref="ExcludeToolsVariable"/> and <see cref="ReadOnlyVariable"/> would make it: the toolsets
+    /// <paramref name="toolsets"/> names (null: the toolsets that are on by default) and the always-on one, without
+    /// <paramref name="excludedTools"/> (tool names, or toolset names that stand for every tool of the toolset and every tool
+    /// that moved out of it; the always-served tool stays, with a warning), and only the tools annotated read-only when
+    /// <paramref name="readOnly"/> is true. A tool that moved out of a toolset is served only while the toolset it came from is
+    /// on too, as with the variables. <see cref="Source"/> is "options".
+    /// </summary>
+    /// <param name="toolsets">Toolset names, in any case; no keywords ("default", "all") and no "+" or "-".</param>
+    /// <param name="excludedTools">Tool or toolset names to leave out.</param>
+    /// <param name="readOnly">True to serve only the tools annotated read-only.</param>
+    /// <param name="catalog">The toolsets; <see cref="Toolsets.Server"/> when null.</param>
+    /// <exception cref="ArgumentException">
+    /// A name is not a toolset (of <paramref name="toolsets"/>) or a tool or toolset (of <paramref name="excludedTools"/>) of the
+    /// catalog; a name a major release removed counts as unknown. The message names every such name.
+    /// </exception>
+    public static ToolsetSelection For(IEnumerable<string>? toolsets = null, IEnumerable<string>? excludedTools = null,
+        bool readOnly = false, ToolsetCatalog? catalog = null)
+    {
+        var toolsetCatalog = catalog ?? Toolsets.Server;
+        var named = toolsets?.ToList();
+        var excludedNames = excludedTools?.ToList() ?? [];
+
+        var unknownToolsets = (named ?? []).Where(name => string.IsNullOrWhiteSpace(name) || toolsetCatalog.Find(name) == null).ToList();
+        var unknownExcluded = excludedNames
+            .Where(name => string.IsNullOrWhiteSpace(name) || (toolsetCatalog.Find(name) == null && toolsetCatalog.ToolsetOf(name) == null))
+            .ToList();
+        if (unknownToolsets.Count > 0 || unknownExcluded.Count > 0)
+        {
+            var problems = new List<string>();
+            if (unknownToolsets.Count > 0)
+            {
+                problems.Add($"{List(unknownToolsets)} {(unknownToolsets.Count == 1 ? "is not a toolset" : "are not toolsets")}");
+            }
+
+            if (unknownExcluded.Count > 0)
+            {
+                problems.Add($"{List(unknownExcluded)} (excluded) {(unknownExcluded.Count == 1 ? "is not a tool or toolset" : "are not tools or toolsets")}");
+            }
+
+            throw new ArgumentException(
+                $"{string.Join("; ", problems)} of this catalog. The toolsets are " +
+                $"{string.Join(", ", toolsetCatalog.Toolsets.Select(t => t.Name).Order(StringComparer.Ordinal))}.",
+                unknownToolsets.Count > 0 ? nameof(toolsets) : nameof(excludedTools));
+        }
+
+        var enabled = (named ?? toolsetCatalog.Toolsets.Where(t => t.OnByDefault).Select(t => t.Name))
+            .Select(name => toolsetCatalog.Find(name)!.Name)
+            .Append(toolsetCatalog.AlwaysOn)
+            .ToList();
+        var warnings = new List<string>();
+        var (excluded, _) = ReadExcludedTools(excludedNames, toolsetCatalog, warnings, ForName);
+        var selection = new ToolsetSelection(toolsetCatalog, enabled, OptionsSource, excluded, readOnly, warnings);
+        warnings.AddRange(selection.MovedWarnings(ForName));
+        return selection;
+    }
+
+    /// <summary>
+    /// Exactly the tools <paramref name="toolNames"/> names, and no other, now or after a later release adds tools: not even
+    /// the always-served tool (get_server_info) unless it is named, and a tool that moved out of a toolset is served when it is
+    /// named, whatever toolset it came from. Read-only mode does not apply. For the reports (get_server_info, the log at start
+    /// and the line the server instructions get), <see cref="Enabled"/> is the toolsets that hold a named tool,
+    /// <see cref="Disabled"/> the others, and <see cref="ExcludedTools"/> the tools of <see cref="Enabled"/> that are not
+    /// named. <see cref="Source"/> is "allow-list".
+    /// </summary>
+    /// <param name="toolNames">The tools to serve, in any case.</param>
+    /// <param name="catalog">The toolsets; <see cref="Toolsets.Server"/> when null.</param>
+    /// <exception cref="ArgumentException">A name is not a tool of the catalog; the message names every such name.</exception>
+    public static ToolsetSelection Only(IEnumerable<string> toolNames, ToolsetCatalog? catalog = null)
+    {
+        ArgumentNullException.ThrowIfNull(toolNames);
+        var toolsetCatalog = catalog ?? Toolsets.Server;
+        var names = toolNames.ToList();
+
+        var unknown = names.Where(name => string.IsNullOrWhiteSpace(name) || toolsetCatalog.ToolsetOf(name) == null).ToList();
+        if (unknown.Count > 0)
+        {
+            throw new ArgumentException(
+                $"{List(unknown)} {(unknown.Count == 1 ? "is not a tool" : "are not tools")} of this catalog.", nameof(toolNames));
+        }
+
+        var only = new HashSet<string>(
+            names.Select(name => toolsetCatalog.ToolNames.First(tool => string.Equals(tool, name, StringComparison.OrdinalIgnoreCase))),
+            StringComparer.OrdinalIgnoreCase);
+        var enabled = toolsetCatalog.Toolsets.Where(toolset => toolset.Tools.Any(only.Contains)).ToList();
+        var excluded = enabled.SelectMany(toolset => toolset.Tools).Where(tool => !only.Contains(tool)).ToList();
+        return new ToolsetSelection(toolsetCatalog, enabled.Select(t => t.Name), OnlySource, excluded, readOnly: false, [], only);
+    }
+
+    /// <summary>
+    /// True when the tool is served. A selection made with <see cref="Only"/> serves exactly the tools it names. Otherwise: it
+    /// is the catalog's always-served tool, or it is not excluded, it is annotated read-only when the selection is read-only,
+    /// and its toolset is enabled. A tool that no toolset names is not the toolsets' to hide (the production catalog names
     /// every tool).
     /// </summary>
     public bool Serves(string toolName, bool readOnlyHint)
     {
         ArgumentNullException.ThrowIfNull(toolName);
+        if (_only != null)
+        {
+            return _only.Contains(toolName);
+        }
+
         if (string.Equals(toolName, Catalog.AlwaysServedTool, StringComparison.OrdinalIgnoreCase))
         {
             return true;
@@ -217,25 +340,29 @@ public sealed class ToolsetSelection
     /// </summary>
     private List<string>? MovedNotes()
     {
+        // A selection made in code (For) has no variable the agent could tell the user to set
+        var byOptions = Source == OptionsSource;
         var notes = Catalog.Toolsets
             .Where(toolset => !_enabled.Contains(toolset.Name))
             .Select(toolset => (Toolset: toolset, Tools: Catalog.MovedTools
                 .Where(move => Catalog.ToolsetOf(move.Tool) == toolset && _enabled.Contains(move.FormerToolset) && !_excluded.Contains(move.Tool))
                 .ToList()))
             .Where(group => group.Tools.Count > 0)
-            .Select(group => $"In the {group.Toolset.Name} toolset, which is off ({ToolsetsVariable}=+{group.Toolset.Name} serves it): " +
-                             $"{string.Join(", ", group.Tools.Select(Describe))}.")
+            .Select(group => $"In the {group.Toolset.Name} toolset, which is off" +
+                             (byOptions ? "" : $" ({ToolsetsVariable}=+{group.Toolset.Name} serves it)") +
+                             $": {string.Join(", ", group.Tools.Select(Describe))}.")
             .ToList();
         return notes.Count == 0 ? null : notes;
     }
 
     /// <summary>
-    /// The warnings about moved tools (roadmap M6.1): a toolset that is on serves some of its tools only with the toolset they
-    /// moved out of, which is off; and tools that something replaced are turned on, which a later release removes. No move of
-    /// the server's catalog has a replacement since 3.0.0 (<see cref="MovedTool.Replacement"/>), so the second never fires
-    /// for it; it is kept for a later move that replaces a tool.
+    /// The warnings about moved tools (roadmap M6.1), each starting with <paramref name="setting"/> (the variable, or
+    /// ToolsetSelection.For): a toolset that is on serves some of its tools only with the toolset they moved out of, which is
+    /// off; and tools that something replaced are turned on, which a later release removes. No move of the server's catalog
+    /// has a replacement since 3.0.0 (<see cref="MovedTool.Replacement"/>), so the second never fires for it; it is kept for a
+    /// later move that replaces a tool.
     /// </summary>
-    private IEnumerable<string> MovedWarnings()
+    private IEnumerable<string> MovedWarnings(string setting)
     {
         var notServed = Catalog.MovedTools
             .Where(move => _enabled.Contains(Catalog.ToolsetOf(move.Tool)!.Name) && !_enabled.Contains(move.FormerToolset) &&
@@ -243,7 +370,7 @@ public sealed class ToolsetSelection
             .GroupBy(move => (Toolset: Catalog.ToolsetOf(move.Tool)!.Name, move.FormerToolset));
         foreach (var group in notServed)
         {
-            yield return $"{ToolsetsVariable}: {string.Join(", ", group.Select(move => move.Tool))} of the '{group.Key.Toolset}' " +
+            yield return $"{setting}: {string.Join(", ", group.Select(move => move.Tool))} of the '{group.Key.Toolset}' " +
                          $"toolset {(group.Count() == 1 ? "is" : "are")} served only together with the '{group.Key.FormerToolset}' " +
                          $"toolset {(group.Count() == 1 ? "it" : "they")} moved out of, which is off.";
         }
@@ -251,7 +378,7 @@ public sealed class ToolsetSelection
         var replaced = Catalog.MovedTools.Where(move => move.Replacement != null && Serves(move.Tool, readOnlyHint: true)).ToList();
         if (replaced.Count > 0)
         {
-            yield return $"{ToolsetsVariable} turns on tools that were replaced and will be removed in the next major release: " +
+            yield return $"{setting} turns on tools that were replaced and will be removed in the next major release: " +
                          $"{string.Join(", ", replaced.Select(Describe))}. Use the replacements.";
         }
     }
@@ -341,16 +468,18 @@ public sealed class ToolsetSelection
     }
 
     /// <summary>
-    /// The tools <see cref="ExcludeToolsVariable"/> leaves out: each entry is a tool name, or a toolset name that stands for
-    /// every tool of that toolset and every tool that moved out of it. A tool the toolsets in force do not serve can be named
-    /// too, so a value written before a tool moved to an opt-in toolset still reads. Also the entries that name neither
-    /// (<c>Unreadable</c>), which make the selection fail closed.
+    /// The tools <see cref="ExcludeToolsVariable"/> (or <see cref="For"/>'s excludedTools) leaves out: each entry is a tool
+    /// name, or a toolset name that stands for every tool of that toolset and every tool that moved out of it. A tool the
+    /// toolsets in force do not serve can be named too, so a value written before a tool moved to an opt-in toolset still
+    /// reads. Also the entries that name neither (<c>Unreadable</c>), which make the selection fail closed. The warnings
+    /// start with <paramref name="setting"/>.
     /// </summary>
-    private static (List<string> Excluded, List<string> Unreadable) ReadExcludedTools(string? value, ToolsetCatalog catalog, List<string> warnings)
+    private static (List<string> Excluded, List<string> Unreadable) ReadExcludedTools(
+        IEnumerable<string> entries, ToolsetCatalog catalog, List<string> warnings, string setting)
     {
         var excluded = new List<string>();
         var unreadable = new List<string>();
-        foreach (var entry in Split(value))
+        foreach (var entry in entries)
         {
             var tool = catalog.ToolNames.FirstOrDefault(name => string.Equals(name, entry, StringComparison.OrdinalIgnoreCase));
             // A toolset's name stands for its tools and the tools that moved out of it (roadmap M6.1): HELMSMAN_EXCLUDE_TOOLS=windows
@@ -368,7 +497,7 @@ public sealed class ToolsetSelection
 
             if (tools == null)
             {
-                warnings.Add($"{ExcludeToolsVariable}: '{entry}' is not a tool or toolset of this server. The toolsets are " +
+                warnings.Add($"{setting}: '{entry}' is not a tool or toolset of this server. The toolsets are " +
                              $"{string.Join(", ", catalog.Toolsets.Select(t => t.Name).Order(StringComparer.Ordinal))}.");
                 unreadable.Add(entry);
                 continue;
@@ -378,7 +507,7 @@ public sealed class ToolsetSelection
             {
                 if (string.Equals(name, catalog.AlwaysServedTool, StringComparison.Ordinal))
                 {
-                    warnings.Add($"{ExcludeToolsVariable}: '{name}' is always served (it tells the agent which tools are off) and is not excluded.");
+                    warnings.Add($"{setting}: '{name}' is always served (it tells the agent which tools are off) and is not excluded.");
                 }
                 else if (!excluded.Contains(name, StringComparer.Ordinal))
                 {
@@ -408,4 +537,7 @@ public sealed class ToolsetSelection
 
     private static List<string> Split(string? value) =>
         (value ?? string.Empty).Split(Separators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+
+    /// <summary>The names quoted and separated by commas, for an exception's message.</summary>
+    private static string List(IEnumerable<string?> names) => string.Join(", ", names.Select(name => $"'{name}'"));
 }
