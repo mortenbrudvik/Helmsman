@@ -30,10 +30,6 @@ namespace Helmsman.Models;
 /// <param name="ServerPid">The server's process ID: several servers can write the same day's file.</param>
 /// <param name="RequestId">The JSON-RPC request ID, as the server's stderr call log names it.</param>
 /// <param name="DropWindow">drag (roadmap M4.3): the window at the drop point, where the drop went or would have gone.</param>
-/// <param name="Via">
-/// <see cref="AuditVia.Direct"/> for a call an embedding app made directly, not through an MCP server; null (left out of the
-/// line) for a tool call.
-/// </param>
 public sealed record AuditEntry(
     DateTimeOffset Ts,
     string Tool,
@@ -47,8 +43,15 @@ public sealed record AuditEntry(
     JsonObject? Result,
     int ServerPid,
     string? RequestId,
-    AuditTarget? DropWindow = null,
-    string? Via = null);
+    AuditTarget? DropWindow = null)
+{
+    /// <summary>
+    /// <see cref="AuditVia.Direct"/> for a call an embedding app made directly, not through an MCP server; null (left out of
+    /// the line) for a tool call. A property of the body, not of the constructor, so the constructor and Deconstruct of
+    /// 4.3.0 stay as they were; the line writes it last.
+    /// </summary>
+    public string? Via { get; init; }
+}
 
 /// <summary>A window, process or program in an <see cref="AuditEntry"/>; what is unknown is left out.</summary>
 /// <param name="Handle">The window handle.</param>
