@@ -62,6 +62,27 @@ public class UserTakeoverMonitorTests : IDisposable
         options.Warning.Should().Contain("'sotp'").And.Contain("stop is used");
     }
 
+    [Theory]
+    [InlineData(TakeoverMode.Off)]
+    [InlineData(TakeoverMode.Warn)]
+    [InlineData(TakeoverMode.Stop)]
+    public void For_WithASource_ReportsThatSource_AndTheOldOverloadStillReportsTheVariable(TakeoverMode mode)
+    {
+        // An app that embeds the engine names its own setting; the overload the tests and helmsman.exe use is unchanged
+        var options = TakeoverOptions.For(mode, "Glimt settings");
+        var old = TakeoverOptions.For(mode);
+
+        options.Mode.Should().Be(mode);
+        options.Source.Should().Be("Glimt settings");
+        options.Warning.Should().BeNull();
+        old.Mode.Should().Be(mode);
+        old.Source.Should().Be(TakeoverOptions.EnvironmentVariable);
+        using var monitor = new UserTakeoverMonitor(_native, options);
+        monitor.Status.Source.Should().Be("Glimt settings", "get_control_status reports it");
+        FluentActions.Invoking(() => TakeoverOptions.For(mode, " ")).Should().Throw<ArgumentException>();
+        FluentActions.Invoking(() => TakeoverOptions.For((TakeoverMode)42, "app")).Should().Throw<ArgumentException>();
+    }
+
     // ---- Which input counts ----
 
     [Theory]

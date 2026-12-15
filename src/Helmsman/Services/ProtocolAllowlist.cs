@@ -5,8 +5,9 @@ namespace Helmsman.Services;
 
 /// <summary>
 /// The URI schemes launch_application hands to their registered app (roadmap M2.7): the built-in ones, plus the
-/// schemes the user lists in HELMSMAN_ALLOWED_PROTOCOLS. The schemes in <see cref="BlockedSchemes"/> are refused whatever
-/// the variable says, and file: URIs are always validated as the path they name.
+/// schemes the user lists in HELMSMAN_ALLOWED_PROTOCOLS (or an app that embeds the engine gives, <see cref="For"/>). The
+/// schemes in <see cref="BlockedSchemes"/> are refused whatever the variable says, and file: URIs are always validated as
+/// the path they name.
 /// </summary>
 public sealed partial class ProtocolAllowlist
 {
@@ -86,9 +87,43 @@ public sealed partial class ProtocolAllowlist
             return BuiltIn;
         }
 
+        return Build(value.Split([',', ';', ' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    /// <summary>
+    /// The built-in schemes plus <paramref name="extraSchemes"/>, set in code: each entry one scheme name, read as an entry
+    /// of <see cref="Variable"/> is (a trailing colon is allowed, "vscode:"; a built-in scheme adds nothing). An entry the
+    /// variable would ignore is an error here: code that configures the engine fails at once.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// An entry is a blocked scheme (<see cref="BlockedSchemes"/>), file, or text that is not a scheme name; the message
+    /// names every such entry.
+    /// </exception>
+    public static ProtocolAllowlist For(IEnumerable<string> extraSchemes)
+    {
+        ArgumentNullException.ThrowIfNull(extraSchemes);
+
+        var allowlist = Build(extraSchemes.Select(entry => entry ?? string.Empty));
+        if (allowlist.IgnoredEntries.Count > 0)
+        {
+            var one = allowlist.IgnoredEntries.Count == 1;
+            throw new ArgumentException(
+                $"{string.Join(", ", allowlist.IgnoredEntries.Select(e => $"'{e}'"))} {(one ? "is" : "are")} blocked, file, or not a " +
+                $"URI scheme name, so launch_application cannot open {(one ? "it" : "them")}.", nameof(extraSchemes));
+        }
+
+        return allowlist;
+    }
+
+    /// <summary>
+    /// The allowlist of <paramref name="entries"/>: blocked schemes, file, and entries that are not a scheme name (a letter,
+    /// then at least one letter, digit, '+', '-' or '.') go to <see cref="IgnoredEntries"/>.
+    /// </summary>
+    private static ProtocolAllowlist Build(IEnumerable<string> entries)
+    {
         var extra = new List<string>();
         var ignored = new List<string>();
-        foreach (var entry in value.Split([',', ';', ' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        foreach (var entry in entries)
         {
             var scheme = entry.TrimEnd(':');
             if (!SchemeName().IsMatch(scheme) || IsBlocked(scheme) || SpecialSchemes.Contains(scheme, StringComparer.OrdinalIgnoreCase))

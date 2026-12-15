@@ -19,7 +19,8 @@ namespace Helmsman.Models;
 /// When not null, only these image names are allowed (the deny list still wins). Null: no allow list.
 /// </param>
 /// <param name="DenyListSource">
-/// Where <paramref name="DeniedProcesses"/> came from: "default", or <see cref="DenyVariable"/>.
+/// Where <paramref name="DeniedProcesses"/> came from: "default", <see cref="DenyVariable"/>, or the source an app that embeds
+/// the engine gives its own list (HelmsmanEngineOptions.SettingsSource).
 /// </param>
 public sealed record TargetPolicySettings(
     IReadOnlyList<string> DeniedProcesses,

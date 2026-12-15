@@ -132,6 +132,35 @@ public sealed record InputGuardOptions(
     }
 
     /// <summary>
+    /// The destructive chords <paramref name="specs"/> lists, set in code: each entry one chord in send_keys syntax, read as
+    /// an entry of <see cref="DestructiveChordsVariable"/> is (<c>%{F4}</c>, <c>^w</c>; no "default" or "none" keyword: add
+    /// <see cref="DefaultDestructiveChords"/> to keep the defaults). An empty list turns the rule off. <paramref name="source"/>
+    /// is what get_server_info and the log at start report as <see cref="DestructiveChordSource"/>.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// An entry is not exactly one chord in send_keys syntax (the message names every such entry), or
+    /// <paramref name="source"/> is empty.
+    /// </exception>
+    public static InputGuardOptions ForChords(IEnumerable<string> specs, string source)
+    {
+        ArgumentNullException.ThrowIfNull(specs);
+        ArgumentException.ThrowIfNullOrWhiteSpace(source);
+
+        var list = specs.ToList();
+        var notOneChord = list.Where(spec => string.IsNullOrWhiteSpace(spec) || TryParseChord(spec) == null)
+            .Select(spec => $"'{spec}'")
+            .ToList();
+        if (notOneChord.Count > 0)
+        {
+            throw new ArgumentException(
+                $"{string.Join(", ", notOneChord)} {(notOneChord.Count == 1 ? "is" : "are")} not one key chord in send_keys syntax " +
+                "(such as %{F4} or ^w; give each chord as an entry of its own).", nameof(specs));
+        }
+
+        return Build(list, source);
+    }
+
+    /// <summary>
     /// The first destructive chord pressed in <paramref name="events"/> (parsed send_keys input), or null.
     /// </summary>
     public DestructiveChord? FindDestructiveChord(IReadOnlyList<Models.InputEvent> events)

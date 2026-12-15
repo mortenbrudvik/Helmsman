@@ -323,4 +323,39 @@ public class DestructiveChordTests
     }
 
     #endregion
+
+    #region Set in code (an app that embeds the engine)
+
+    [Fact]
+    public void ForChords_BuildsTheChords_AndAnEmptyListTurnsTheRuleOff()
+    {
+        // Each entry read as the variable reads one, so code and variable agree on what a chord is
+        var options = InputGuardOptions.ForChords(["^{F4}", "%{F4}", "^+."], "Glimt settings");
+        var off = InputGuardOptions.ForChords([], "Glimt settings");
+
+        options.DestructiveChords.Should().BeEquivalentTo(Options("^{F4} %{F4} ^+.").DestructiveChords, o => o.WithStrictOrdering());
+        options.InvalidChordEntries.Should().BeEmpty();
+        options.DestructiveChordSource.Should().Be("Glimt settings");
+        Find("^{F4}", options).Should().NotBeNull();
+        Find("^w", options).Should().BeNull();
+        off.DestructiveChords.Should().BeEmpty();
+        off.DestructiveChordSource.Should().Be("Glimt settings");
+        Find("%{F4}", off).Should().BeNull();
+        InputGuardOptions.ForChords(InputGuardOptions.DefaultDestructiveChords, "app").DestructiveChords
+            .Should().BeEquivalentTo(InputGuardOptions.Default.DestructiveChords, o => o.WithStrictOrdering());
+    }
+
+    [Fact]
+    public void ForChords_AnEntryThatIsNotOneChord_Throws()
+    {
+        // A sequence, an unknown key, a keyword the variable knows, two chords in one entry, and a blank: all named at once
+        var act = () => InputGuardOptions.ForChords(["^w", "^a{DELETE}", "^{NOPE}", "none", "%{F4} ^w", " "], "app");
+
+        act.Should().Throw<ArgumentException>()
+            .WithMessage("*'^a{DELETE}', '^{NOPE}', 'none', '%{F4} ^w', ' ' are not one key chord in send_keys syntax*")
+            .And.Message.Should().NotContain("'^w'");
+        FluentActions.Invoking(() => InputGuardOptions.ForChords(["^w"], "")).Should().Throw<ArgumentException>();
+    }
+
+    #endregion
 }

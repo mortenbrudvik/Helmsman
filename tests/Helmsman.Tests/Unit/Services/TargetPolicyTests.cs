@@ -239,5 +239,27 @@ public class TargetPolicyTests
         Policy(deny: "notepad").Evaluate(uwp).Allowed.Should().BeTrue();
     }
 
+    [Fact]
+    public void ADenial_NamesACustomSource_NotTheVariable()
+    {
+        // An app that embeds the engine gives its own list: a refusal names the app's setting, not a variable it never read
+        var policy = new TargetPolicy(new TargetPolicySettings(["KeePass.exe"], null, "Glimt settings"), Permissive.Windows);
+
+        var verdict = policy.Evaluate(["KeePass"]);
+
+        verdict.Allowed.Should().BeFalse();
+        verdict.Reason.Should().Be("'KeePass' is on the deny list (Glimt settings)");
+        verdict.Reason.Should().NotContain(TargetPolicySettings.DenyVariable).And.NotContain("server");
+    }
+
+    [Theory]
+    [InlineData(null, "'KeePass' is on the server's default deny list (set HELMSMAN_DENY_PROCESSES to change it)")]
+    [InlineData("KeePass", "'KeePass' is on the server's deny list (HELMSMAN_DENY_PROCESSES)")]
+    public void ADenial_FromTheVariableOrTheDefault_ReadsAsBefore(string? deny, string reason)
+    {
+        // The two texts helmsman.exe has, word for word
+        Policy(deny: deny).Evaluate(["KeePass"]).Reason.Should().Be(reason);
+    }
+
     #endregion
 }

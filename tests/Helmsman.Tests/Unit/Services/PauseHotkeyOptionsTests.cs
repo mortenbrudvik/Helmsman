@@ -91,6 +91,50 @@ public class PauseHotkeyOptionsTests
         options.Warning.Should().Contain(PauseHotkeyOptions.EnvironmentVariable).And.Contain(value.Trim());
     }
 
+    #region Set in code (an app that embeds the engine)
+
+    [Theory]
+    [InlineData("ctrl+alt+f12", "Glimt settings", "Ctrl+Alt+F12", "Glimt settings")]
+    [InlineData(" Ctrl+Break ", null, "Ctrl+Pause", PauseHotkeyOptions.OptionsSource)]
+    public void ForChord_AValidChord_IsUsed_WithTheGivenSource(string chord, string? source, string shown, string expectedSource)
+    {
+        // Read as the variable reads it, so code and variable agree on what a chord is
+        var options = PauseHotkeyOptions.ForChord(chord, source);
+
+        options.Chord!.Text.Should().Be(shown);
+        options.Chord.Should().BeEquivalentTo(From(chord).Chord);
+        options.Source.Should().Be(expectedSource);
+        options.Warning.Should().BeNull();
+        PauseHotkeyOptions.ForChord(options.Chord!, "app").Chord.Should().BeSameAs(options.Chord);
+        PauseHotkeyOptions.ForChord(options.Chord!).Source.Should().Be(PauseHotkeyOptions.OptionsSource);
+    }
+
+    [Theory]
+    [InlineData("F12", "it needs at least one modifier")]
+    [InlineData("Shift+A", "Shift alone with that key types text")]
+    [InlineData("Hyper+Pause", "'Hyper' is not a modifier")]
+    [InlineData("none", "'none' is not a key")]
+    public void ForChord_ATextThatIsNoChord_Throws_WithTheParsersReason(string chord, string reason)
+    {
+        // Code fails at once instead of falling back to the default chord, as a variable's typo does
+        PauseHotkeyChord.TryParse(chord, out _, out var parserReason).Should().BeFalse();
+
+        var act = () => PauseHotkeyOptions.ForChord(chord, "app");
+
+        act.Should().Throw<ArgumentException>().WithMessage($"*'{chord}'*{parserReason}*").And.Message.Should().Contain(reason);
+    }
+
+    [Fact]
+    public void Off_HasNoChord()
+    {
+        PauseHotkeyOptions.Off().Chord.Should().BeNull();
+        PauseHotkeyOptions.Off().Source.Should().Be(PauseHotkeyOptions.OptionsSource);
+        PauseHotkeyOptions.Off("Glimt settings").Source.Should().Be("Glimt settings");
+        PauseHotkeyOptions.Off().Warning.Should().BeNull();
+    }
+
+    #endregion
+
     [Theory]
     [InlineData("^%+{PAUSE}")]
     [InlineData("+^%{BREAK}")]

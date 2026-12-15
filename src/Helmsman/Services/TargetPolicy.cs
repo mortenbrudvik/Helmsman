@@ -78,9 +78,16 @@ public sealed class TargetPolicy : ITargetPolicy
             "and only the user answers it");
     }
 
-    private string DenyListName => Settings.DenyListSource == TargetPolicySettings.DefaultSource
-        ? $"the server's default deny list (set {TargetPolicySettings.DenyVariable} to change it)"
-        : $"the server's deny list ({TargetPolicySettings.DenyVariable})";
+    /// <summary>
+    /// The deny list as a refusal names it: the default list, the list of <see cref="TargetPolicySettings.DenyVariable"/>, or
+    /// the list of another source (an app that embeds the engine names its own setting). helmsman.exe has only the first two.
+    /// </summary>
+    private string DenyListName => Settings.DenyListSource switch
+    {
+        TargetPolicySettings.DefaultSource => $"the server's default deny list (set {TargetPolicySettings.DenyVariable} to change it)",
+        TargetPolicySettings.DenyVariable => $"the server's deny list ({TargetPolicySettings.DenyVariable})",
+        var source => $"the deny list ({source})"
+    };
 
     /// <summary>The name of the window's process, for the verdict; null when it cannot be read.</summary>
     private string? ProcessNameOf(nint window)

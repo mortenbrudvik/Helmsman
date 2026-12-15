@@ -5,7 +5,8 @@ namespace Helmsman.Services;
 
 /// <summary>
 /// The user's pause hotkey (roadmap M1.10): the chord that pauses and resumes the server's input. The user
-/// sets it with <see cref="EnvironmentVariable"/>; the agent cannot change it.
+/// sets it with <see cref="EnvironmentVariable"/>, an app that embeds the engine with <see cref="ForChord(string, string?)"/>
+/// or <see cref="Off"/>; the agent cannot change it.
 /// </summary>
 public sealed class PauseHotkeyOptions
 {
@@ -17,6 +18,9 @@ public sealed class PauseHotkeyOptions
 
     /// <summary>The source of a chord that is not configured.</summary>
     public const string DefaultSource = "default";
+
+    /// <summary>The source of a chord given in code (<see cref="ForChord(string, string?)"/>, <see cref="Off"/>) without a source.</summary>
+    public const string OptionsSource = "options";
 
     private PauseHotkeyOptions(PauseHotkeyChord? chord, string source, string? warning)
     {
@@ -32,11 +36,51 @@ public sealed class PauseHotkeyOptions
     /// <summary>The chord; null when the user turned the hotkey off.</summary>
     public PauseHotkeyChord? Chord { get; }
 
-    /// <summary>Where the chord comes from: <see cref="DefaultSource"/> or <see cref="EnvironmentVariable"/>.</summary>
+    /// <summary>
+    /// Where the chord comes from: <see cref="DefaultSource"/>, <see cref="EnvironmentVariable"/>, or the source given in code
+    /// (<see cref="OptionsSource"/> when none was given).
+    /// </summary>
     public string Source { get; }
 
     /// <summary>Why the configured value was not used (the default chord is used instead); null when it was.</summary>
     public string? Warning { get; }
+
+    /// <summary>
+    /// The chord <paramref name="chord"/> names, such as "Ctrl+Alt+F12", read as <see cref="EnvironmentVariable"/> is
+    /// (<see cref="PauseHotkeyChord.TryParse"/>), from <paramref name="source"/> (<see cref="OptionsSource"/> when null). A
+    /// text that is no chord the hotkey can use is an error here, not a warning: code that configures the engine fails at once.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="chord"/> is not a chord the pause hotkey can use; the message says why.</exception>
+    public static PauseHotkeyOptions ForChord(string chord, string? source = null)
+    {
+        ArgumentNullException.ThrowIfNull(chord);
+        return PauseHotkeyChord.TryParse(chord.Trim(), out var parsed, out var error)
+            ? ForChord(parsed!, source)
+            : throw new ArgumentException($"'{chord}' is not a chord the pause hotkey can use ({error}).", nameof(chord));
+    }
+
+    /// <summary>The chord <paramref name="chord"/>, from <paramref name="source"/> (<see cref="OptionsSource"/> when null).</summary>
+    public static PauseHotkeyOptions ForChord(PauseHotkeyChord chord, string? source = null)
+    {
+        ArgumentNullException.ThrowIfNull(chord);
+        return new PauseHotkeyOptions(chord, SourceOrOptions(source), null);
+    }
+
+    /// <summary>
+    /// No hotkey, as "none" in <see cref="EnvironmentVariable"/>, from <paramref name="source"/> (<see cref="OptionsSource"/>
+    /// when null). The engine registers no chord; another engine's hotkey still pauses it while the pause is shared.
+    /// </summary>
+    public static PauseHotkeyOptions Off(string? source = null) => new(null, SourceOrOptions(source), null);
+
+    private static string SourceOrOptions(string? source)
+    {
+        if (source != null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(source);
+        }
+
+        return source ?? OptionsSource;
+    }
 
     /// <summary>
     /// Reads <see cref="EnvironmentVariable"/>. Not set, empty or "default": the default chord. "none", "off" or

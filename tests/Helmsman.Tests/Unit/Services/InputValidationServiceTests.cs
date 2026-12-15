@@ -315,6 +315,26 @@ public class InputValidationServiceTests
     }
 
     [Fact]
+    public void ProtocolAllowlist_For_AddsSchemes_AndThrowsOnABlockedOne()
+    {
+        // Set in code by an app that embeds the engine: each entry read as an entry of the variable, and an entry the variable
+        // would ignore fails at once
+        var allowlist = ProtocolAllowlist.For(["vscode", "ZoomMtg:", "https", "vscode"]);
+
+        allowlist.ExtraSchemes.Should().Equal("vscode", "zoommtg");
+        allowlist.IgnoredEntries.Should().BeEmpty();
+        allowlist.Allows("zoommtg").Should().BeTrue();
+        allowlist.Allows("spotify").Should().BeFalse();
+        ProtocolAllowlist.For([]).AllowedSchemes.Should().Equal(ProtocolAllowlist.BuiltInSchemes);
+        new InputValidationService(allowlist).ValidateExecutable("vscode://file/x").IsValid.Should().BeTrue();
+
+        var act = () => ProtocolAllowlist.For(["vscode", "javascript", "file", "not_a_scheme", "vscode ms-teams"]);
+        act.Should().Throw<ArgumentException>()
+            .WithMessage("'javascript', 'file', 'not_a_scheme', 'vscode ms-teams' are blocked, file, or not a URI scheme name*");
+        FluentActions.Invoking(() => ProtocolAllowlist.For(["ms-msdt"])).Should().Throw<ArgumentException>().WithMessage("'ms-msdt' is blocked*");
+    }
+
+    [Fact]
     public void ValidateExecutable_UnknownProtocol_ListsTheAllowedSchemes()
     {
         // Arrange

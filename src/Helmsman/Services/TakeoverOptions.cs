@@ -27,7 +27,10 @@ public sealed class TakeoverOptions
     /// <summary>The mode.</summary>
     public TakeoverMode Mode { get; }
 
-    /// <summary>Where the mode comes from: <see cref="DefaultSource"/> or <see cref="EnvironmentVariable"/>.</summary>
+    /// <summary>
+    /// Where the mode comes from: <see cref="DefaultSource"/>, <see cref="EnvironmentVariable"/>, or the source given to
+    /// <see cref="For(TakeoverMode, string)"/>.
+    /// </summary>
     public string Source { get; }
 
     /// <summary>Why the configured value was not used as written (stop is used instead); null when it was.</summary>
@@ -35,6 +38,22 @@ public sealed class TakeoverOptions
 
     /// <summary>The options for <paramref name="mode"/>, as if the user had set it.</summary>
     public static TakeoverOptions For(TakeoverMode mode) => new(mode, EnvironmentVariable, null);
+
+    /// <summary>
+    /// The options for <paramref name="mode"/>, set in code: <paramref name="source"/> is what get_control_status reports as
+    /// where the mode comes from (an app that embeds the engine names its own setting).
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="mode"/> is not a mode, or <paramref name="source"/> is empty.</exception>
+    public static TakeoverOptions For(TakeoverMode mode, string source)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(source);
+        if (!Enum.IsDefined(mode))
+        {
+            throw new ArgumentException($"{mode} is not a takeover detection mode (off, warn or stop).", nameof(mode));
+        }
+
+        return new TakeoverOptions(mode, source, null);
+    }
 
     /// <summary>
     /// Reads <see cref="EnvironmentVariable"/>. Not set or empty: off. "off", "none", "disabled", "false" or "0": off.
