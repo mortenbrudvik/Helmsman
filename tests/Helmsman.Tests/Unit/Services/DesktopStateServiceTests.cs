@@ -213,6 +213,27 @@ public class DesktopStateServiceTests
         JsonSerializer.Serialize(state, ToolJson.SerializerOptions).Should().NotContain("ToggleState").And.NotContain("stamps");
     }
 
+    [Theory]
+    [InlineData("ComboBox", new[] { "Value" }, false, null, true)]
+    [InlineData("Edit", new[] { "Value" }, false, null, true)]
+    [InlineData("ComboBox", new[] { "Value" }, false, 1234, false)]
+    [InlineData("ComboBox", new[] { "Value" }, true, null, false)]
+    [InlineData("ComboBox", new[] { "ExpandCollapse" }, false, null, false)]
+    public async Task AFocusedElementThatAnnouncesAValueItCouldNotRead_IsMarkedValueUnread(
+        string controlType, string[] patterns, bool password, int? valueHash, bool unread)
+    {
+        _inspection.Setup(i => i.GetFocusedElementAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusedElementResult(true,
+                new UIElementDetails("Size", controlType, null, null, "Win32", new BoundsDto(8, 80, 120, 20),
+                    true, false, true, true, password, patterns, Ref: "w4120035e3") { ValueHash = valueHash },
+                Notepad, "notes.txt - Notepad", 4242, "notepad", 3));
+
+        var (state, _) = await CreateSut().GetStateAsync(Request(), CancellationToken.None);
+
+        state.Focus!.ValueUnread.Should().Be(unread);
+        System.Text.Json.JsonSerializer.Serialize(state, ToolJson.SerializerOptions).Should().NotContain("alueUnread");
+    }
+
     [Fact]
     public async Task TheFocusedElementsValueStamp_IsTheHashOfItsWholeValue()
     {

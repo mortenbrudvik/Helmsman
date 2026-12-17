@@ -80,10 +80,17 @@ public static partial class DesktopStateChanges
         // Content that only the Text pattern shows is unread, unless it shows as text lines inside the element, as a web page's does
         bool Unread(DesktopFocus at) => at.ContentUnread && !ShowsText(afterLines, at.Ref) && !ShowsText(beforeLines, at.Ref);
 
+        // A focus read that failed in either read leaves the focus unknown for the whole comparison: it is not compared
+        var focusUnknown = FocusUnknown(before, windows) || FocusUnknown(after, windows);
+
         string? focus = null;
         bool? valueChanged = null;
         string? unseen = null;
-        if (after.Focus is { } now)
+        if (focusUnknown)
+        {
+            unseen = FocusUnseen;
+        }
+        else if (after.Focus is { } now)
         {
             if (before.Focus is not { } was || !SameElement(was, now))
             {
@@ -97,7 +104,7 @@ public static partial class DesktopStateChanges
             {
                 valueChanged = nowValue != wasValue ? true : null;
             }
-            else if (now.ValueStamp != was.ValueStamp)
+            else if (now.ValueStamp != was.ValueStamp || now.ValueUnread || was.ValueUnread)
             {
                 unseen = StatesUnseen;
             }
@@ -108,7 +115,7 @@ public static partial class DesktopStateChanges
         }
         else if (before.Focus is { } was && InWindow(was) && (was.IsPassword == true || Unread(was)))
         {
-            // The read after has no focus: what was typed into the element focused before cannot be seen
+            // Nothing has the focus in the read after: what was typed into the element focused before cannot be seen
             unseen = was.IsPassword == true ? PasswordUnseen : TextUnseen;
         }
 
@@ -191,7 +198,6 @@ public static partial class DesktopStateChanges
         var lines = beforeLines.Concat(afterLines).ToList();
         unseen ??= truncated == true ? TruncatedUnseen
             : actedOn != null && lines.Any(l => l.Ref == actedOn && l.Stamp is { IsPassword: true }) ? PasswordUnseen
-            : (FocusUnknown(before) || FocusUnknown(after)) && lines.Any(l => l.Stamp is { IsPassword: true }) ? PasswordFocusUnknown
             : lines.Any(l => l.Stamp is not { StatesRead: true }) ? StatesUnseen
             : TextUnreadIn(beforeLines) || TextUnreadIn(afterLines) ? TextUnseen
             : null;
@@ -202,20 +208,23 @@ public static partial class DesktopStateChanges
     private const string PasswordUnseen =
         "changed is null: nothing differs, but the focus is in, or the action was on, a password field, whose value is never read.";
 
-    /// <summary>Why nothing differing does not mean that nothing changed: the focus may be in a password field.</summary>
-    private const string PasswordFocusUnknown =
-        "changed is null: nothing differs, but the focus could not be read and the window has a password field, whose value is " +
-        "never read.";
+    /// <summary>Why nothing differing does not mean that nothing changed: a focus read failed.</summary>
+    private const string FocusUnseen =
+        "changed is null: nothing differs, but the focus could not be read, so a change in the focused element, such as " +
+        "typing into it, cannot be seen.";
 
     /// <summary>
-    /// True when <paramref name="state"/>'s focus read failed or ran out of time, so it cannot say where the focus is; not
-    /// when no element has the focus, nor when it is in a window the read refuses (another app's, or the agent's own). A
-    /// comparison read always reads the focus, and one it does not hold always comes with its error.
+    /// True when <paramref name="state"/> has no focus and cannot say where it is: its focus read failed or ran out of time,
+    /// or it refused the focused element (another app's, or the agent's own) while the window in front is unknown, the window
+    /// compared or one of its popups (<paramref name="windows"/>), since the element may then be in that window. Not when
+    /// nothing has the focus, nor when a refused focus is in another window in front. A comparison read always reads the
+    /// focus, and one it does not hold always comes with its error.
     /// </summary>
-    private static bool FocusUnknown(DesktopState state) =>
-        state.Focus == null && state.Errors?.Any(e => e.Section == "focus" && e.ErrorCode is not (
-            nameof(UIElementErrorCode.ElementNotFound) or nameof(InputErrorCode.TargetDeniedByPolicy) or
-            nameof(InputErrorCode.TargetIsAgentHost))) == true;
+    private static bool FocusUnknown(DesktopState state, HashSet<long> windows) =>
+        state.Focus == null && state.Errors?.FirstOrDefault(e => e.Section == "focus") is { } error &&
+        error.ErrorCode != nameof(UIElementErrorCode.ElementNotFound) &&
+        (error.ErrorCode is not (nameof(InputErrorCode.TargetDeniedByPolicy) or nameof(InputErrorCode.TargetIsAgentHost)) ||
+         state.Foreground is not { } front || windows.Contains(front.Handle));
 
     /// <summary>True when an element of <paramref name="lines"/> has text that only the Text pattern shows, and no text line.</summary>
     private static bool TextUnreadIn(List<Line> lines) =>
@@ -255,10 +264,10 @@ public static partial class DesktopStateChanges
         return false;
     }
 
-    /// <summary>The line's control type: its first word after the ref.</summary>
+    /// <summary>The line's control type: its first word after the ref; empty when the line is only a ref.</summary>
     private static string ControlType(Line line)
     {
-        var text = line.Ref != null ? line.Identity[(line.Ref.Length + 1)..] : line.Identity;
+        var text = line.Ref != null ? line.Identity[Math.Min(line.Ref.Length + 1, line.Identity.Length)..] : line.Identity;
         var space = text.IndexOf(' ');
         return space < 0 ? text : text[..space];
     }

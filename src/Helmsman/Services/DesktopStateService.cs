@@ -627,7 +627,8 @@ public sealed class DesktopStateService : IDesktopStateService
         {
             ValueStamp = stamp,
             ContentUnread = !element.IsPassword && stamp == null &&
-                            (element.HasTextPattern || element.ControlType is "Document" or "Edit")
+                            (element.HasTextPattern || element.ControlType is "Document" or "Edit"),
+            ValueUnread = !element.IsPassword && stamp == null && element.Patterns.Contains("Value")
         };
     }
 

@@ -161,6 +161,14 @@ public sealed record DesktopFocus(
     /// </summary>
     [JsonIgnore]
     public bool ContentUnread { get; init; }
+
+    /// <summary>
+    /// True when the focused element announces the Value pattern but its value could not be read (the pattern object could
+    /// not be obtained, or the provider refused), and it is no password field, so observe 'changes' cannot see its value
+    /// change. Never serialized.
+    /// </summary>
+    [JsonIgnore]
+    public bool ValueUnread { get; init; }
 }
 
 /// <summary>The input state get_desktop_state reports: the pause and the keys Windows reports, read only.</summary>

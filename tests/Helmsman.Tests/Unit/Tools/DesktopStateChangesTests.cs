@@ -187,6 +187,8 @@ public class DesktopStateChangesTests
         "changed is null: nothing differs, but the text of an element in the window (a terminal, a document or an edit without " +
         "a value) is not read, so a change to it cannot be seen.";
 
+    private const string StatesUnseen = "changed is null: nothing differs, but some elements' states or values were not read.";
+
     private const string Pane =
         "w1e1 Window 'Editor' @0,0 800x600\n" +
         "  w1e2 Document 'Notes' @0,30 800x570\n" +
@@ -326,15 +328,13 @@ public class DesktopStateChangesTests
     private static DesktopState WithoutFocus(DesktopState state, string errorCode) =>
         state with { Focus = null, Errors = [new DesktopStateError("focus", errorCode, "The focus was not read.")] };
 
-    [Theory]
-    [InlineData("OperationTimedOut")]
-    [InlineData("ElementNotFound")]
-    public void Compare_FocusInAPasswordField_ThenNoFocusRead_NothingDiffers_IsUnknownNotUnchanged(string errorCode)
+    [Fact]
+    public void Compare_FocusInAPasswordField_ThenNothingHasTheFocus_NothingDiffers_IsUnknownNotUnchanged()
     {
-        // type_text into a login form's password box, and the read after it gets no focus: the typing cannot be seen
+        // type_text into a login form's password box, and the read after it finds no focus: the typing cannot be seen
         var focus = Focus("w1e2", "Edit", "Pin", null, password: true);
 
-        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = focus }, WithoutFocus(Read(Form), errorCode),
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = focus }, WithoutFocus(Read(Form), "ElementNotFound"),
             beforeWindowGone: false);
 
         Assert.Null(changes.Changed);
@@ -342,15 +342,40 @@ public class DesktopStateChangesTests
     }
 
     [Fact]
-    public void Compare_FocusOnUnreadText_ThenTheFocusReadFails_NothingDiffers_IsUnknownNotUnchanged()
+    public void Compare_FocusOnUnreadText_ThenNothingHasTheFocus_NothingDiffers_IsUnknownNotUnchanged()
     {
         var focus = Focus("w1e2", "Pane", "Terminal", null) with { ContentUnread = true };
 
-        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = focus }, WithoutFocus(Read(Form), "OperationTimedOut"),
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = focus }, WithoutFocus(Read(Form), "ElementNotFound"),
             beforeWindowGone: false);
 
         Assert.Null(changes.Changed);
         Assert.Equal(TextUnseen, changes.Warning);
+    }
+
+    /// <summary>The warning when a focus read failed and nothing else differs.</summary>
+    private const string FocusUnseen =
+        "changed is null: nothing differs, but the focus could not be read, so a change in the focused element, such as " +
+        "typing into it, cannot be seen.";
+
+    [Theory]
+    [InlineData("OperationTimedOut", true, true)]
+    [InlineData("OperationTimedOut", true, false)]
+    [InlineData("OperationTimedOut", false, true)]
+    [InlineData("OperationException", true, true)]
+    [InlineData("NotResponding", false, true)]
+    public void Compare_AFocusReadFails_NothingElseDiffers_IsUnknownNotUnchanged(string errorCode, bool failsBefore, bool failsAfter)
+    {
+        // type_text "dir" into a terminal whose text area only the Text pattern shows, and the focus read times out
+        var focus = Focus("w1e2", "Edit", "Name", "name") with { ValueStamp = 1 };
+        var before = failsBefore ? WithoutFocus(Read(Form), errorCode) : Read(Form) with { Focus = focus };
+        var after = failsAfter ? WithoutFocus(Read(Form), errorCode) : Read(Form) with { Focus = focus };
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Equal(FocusUnseen, changes.Warning);
+        Assert.Null(changes.Focus);
     }
 
     [Theory]
@@ -365,7 +390,81 @@ public class DesktopStateChangesTests
             WithoutFocus(Stamped(Form, stamps), errorCode), beforeWindowGone: false);
 
         Assert.Null(changes.Changed);
-        Assert.Contains("password", changes.Warning, StringComparison.Ordinal);
+        Assert.Equal(FocusUnseen, changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_AFocusReadFails_SomethingElseDiffers_IsChanged()
+    {
+        var after = Form.Replace("80x24 [disabled]", "80x24", StringComparison.Ordinal);
+
+        var changes = DesktopStateChanges.Compare(WithoutFocus(Read(Form), "OperationTimedOut"), Read(after) with
+        {
+            Focus = Focus("w1e2", "Edit", "Name", "name")
+        }, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Null(changes.Focus);
+        Assert.Null(changes.Warning);
+    }
+
+    [Theory]
+    [InlineData("TargetDeniedByPolicy", Window)]
+    [InlineData("TargetIsAgentHost", Window)]
+    [InlineData("TargetDeniedByPolicy", 0x2B0CL)]
+    [InlineData("TargetDeniedByPolicy", null)]
+    public void Compare_AFocusRefused_WhileTheWindowOrItsPopupIsInFront_NothingDiffers_IsUnknownNotUnchanged(string errorCode,
+        long? front)
+    {
+        // A password field of another process inside the window (a WebView2, a UWP broker) is refused, but it is in this window
+        var popup = new ActivePopup(null, 0x2B0C, PopupKind.Dialog, "Sign in", "#32770", 4242, "notepad", Window, null);
+        var foreground = front is { } handle ? new DesktopWindow(handle, "Front", "notepad", 4242) : null;
+        var read = WithoutFocus(Read(Form), errorCode) with { Foreground = foreground, Popups = [popup] };
+
+        var changes = DesktopStateChanges.Compare(read, read, beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Equal(FocusUnseen, changes.Warning);
+    }
+
+    [Theory]
+    [InlineData("TargetDeniedByPolicy")]
+    [InlineData("TargetIsAgentHost")]
+    public void Compare_AFocusRefused_InAnotherWindowInFront_NothingDiffers_IsUnchanged(string errorCode)
+    {
+        var read = WithoutFocus(Read(Form), errorCode) with { Foreground = new DesktopWindow(0x999, "Vault", "vault", 77) };
+
+        var changes = DesktopStateChanges.Compare(read, read, beforeWindowGone: false);
+
+        Assert.False(changes.Changed);
+        Assert.Null(changes.Warning);
+    }
+
+    [Theory]
+    [InlineData("Edit")]
+    [InlineData("ComboBox")]
+    public void Compare_AFocusedElementWhoseValueCouldNotBeRead_NothingDiffers_IsUnknownNotUnchanged(string controlType)
+    {
+        // It announces the Value pattern, but the pattern object could not be obtained: no hash, as the read builds it
+        var focus = Focus("w1e2", controlType, "Name", "name") with { ValueUnread = true, ContentUnread = controlType == "Edit" };
+
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = focus }, Read(Form) with { Focus = focus },
+            beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Equal(StatesUnseen, changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_ATextPaneWithALineThatIsOnlyARef_DoesNotThrow_AndIsNotRead()
+    {
+        const string page = "w1e1 Window 'Editor' @0,0 800x600\n  w1e2 Document 'Notes' @0,30 800x570\n    w1e3";
+        var stamps = new ElementStamp?[] { new(), new() { TextUnread = true }, new() };
+
+        var changes = DesktopStateChanges.Compare(Stamped(page, stamps), Stamped(page, stamps), beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Equal(TextUnseen, changes.Warning);
     }
 
     [Fact]
@@ -381,13 +480,14 @@ public class DesktopStateChangesTests
     }
 
     [Fact]
-    public void Compare_TheFocusReadFails_InAWindowWithoutPasswordOrUnreadText_NothingDiffers_IsUnchanged()
+    public void Compare_TheFocusReadFails_InAWindowWithoutPasswordOrUnreadText_NothingDiffers_IsUnknownNotUnchanged()
     {
+        // A terminal's text area is a Text element no stamp marks: what the window holds cannot clear a failed focus read
         var changes = DesktopStateChanges.Compare(WithoutFocus(Read(Form), "OperationTimedOut"),
             WithoutFocus(Read(Form), "OperationTimedOut"), beforeWindowGone: false);
 
-        Assert.False(changes.Changed);
-        Assert.Null(changes.Warning);
+        Assert.Null(changes.Changed);
+        Assert.Equal(FocusUnseen, changes.Warning);
     }
 
     [Fact]
