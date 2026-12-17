@@ -957,6 +957,41 @@ public class ElementSearchServiceTests
     }
 
     [Fact]
+    public async Task Find_ListsTheProcessesOnce_ForItsPopupsAndItsWarmUp_AndTheNextFindListsThemAgain()
+    {
+        // Arrange - the popup list and the warm-up each list the processes, as the real services do
+        BuildEditor();
+        var snapshots = 0;
+        var processes = new NativeProcessWrapper(snapshot: () =>
+        {
+            Interlocked.Increment(ref snapshots);
+            return new Dictionary<int, (int ParentProcessId, string ImageName)>();
+        });
+        var popups = new Mock<IPopupService>();
+        popups.Setup(p => p.IsInForeground(Handle)).Returns(true);
+        popups.Setup(p => p.GetPopupList(Handle)).Returns(() =>
+        {
+            processes.GetProcessList();
+            return new PopupList([], false);
+        });
+        var warmup = new Mock<IAccessibilityWarmup>();
+        warmup.Setup(w => w.WarmUpForSearch(Handle, It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .Callback(() => processes.GetProcessList())
+            .Returns(Warmed);
+        var sut = new ElementSearchService(
+            _tree, _worker, _registry, _windows.Object, Permissive.TargetPolicy, warmup.Object, popups.Object);
+
+        // Act
+        await sut.FindAsync(Query(name: "Save"));
+        var afterOne = Volatile.Read(ref snapshots);
+        await sut.FindAsync(Query(name: "Save"));
+
+        // Assert - a wait that searches again sees processes that started since
+        afterOne.Should().Be(1);
+        Volatile.Read(ref snapshots).Should().Be(2);
+    }
+
+    [Fact]
     public async Task Find_WhenNothingMatches_StillReportsTheWarmup()
     {
         // Arrange - the page stayed empty, so the element was not found

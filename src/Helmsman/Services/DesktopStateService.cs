@@ -173,6 +173,9 @@ public sealed class DesktopStateService : IDesktopStateService
         }
 
         var stopGrace = StopGrace(request.Timeout);
+
+        // The popups, the popup list and the walk's warm-up each list the processes: one snapshot serves this read's parts
+        using var processes = ProcessListScope.Begin();
         using var partTimer = new CancellationTokenSource(partBudget, _time);
         using var partStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, partTimer.Token);
 

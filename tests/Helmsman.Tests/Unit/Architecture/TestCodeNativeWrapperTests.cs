@@ -81,6 +81,10 @@ public class TestCodeNativeWrapperTests
             "reads the test host's command line",
         [("Helmsman.Tests.Unit.Native.ProcessListingTests", typeof(NativeProcessWrapper))] =
             "lists the running processes and reads the test host's details",
+        [("Helmsman.Tests.Unit.Services.DesktopStateServiceTests", typeof(NativeProcessWrapper))] =
+            "lists processes only through a process list that the test passes",
+        [("Helmsman.Tests.Unit.Services.ElementSearchServiceTests", typeof(NativeProcessWrapper))] =
+            "lists processes only through a process list that the test passes",
         [("Helmsman.Tests.Integration.SecurityProbeIntegrationTests", typeof(NativeProcessWrapper))] =
             "reads the test host's ancestors and start time, and records the agent's host with HostGuard, which only reads processes",
         [("Helmsman.Tests.Unit.Native.NativeHotkeyWrapperSharedPauseTests", typeof(NativeHotkeyWrapper))] =

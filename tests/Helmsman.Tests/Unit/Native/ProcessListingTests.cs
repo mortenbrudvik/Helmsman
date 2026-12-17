@@ -138,4 +138,97 @@ public class ProcessListingTests
     {
         new NativeProcessWrapper().ReadProcessDetails(processId).Should().BeNull();
     }
+
+    [Fact]
+    public void GetProcessList_OutsideAScope_TakesASnapshotEachTime()
+    {
+        // Arrange
+        var (wrapper, snapshots) = Counting();
+
+        // Act
+        wrapper.GetProcessList();
+        wrapper.GetProcessList();
+
+        // Assert
+        snapshots().Should().Be(2);
+    }
+
+    [Fact]
+    public void GetProcessList_InAScope_TakesOneSnapshot_ThatEveryReadShares()
+    {
+        // Arrange
+        var (wrapper, snapshots) = Counting();
+
+        // Act
+        using var scope = ProcessListScope.Begin();
+        var first = wrapper.GetProcessList();
+        var second = wrapper.GetProcessList();
+
+        // Assert
+        snapshots().Should().Be(1);
+        second.Should().BeSameAs(first);
+    }
+
+    [Fact]
+    public async Task GetProcessList_InAScope_IsShared_WithTheTasksAndThreadsItStarts()
+    {
+        // Arrange
+        var (wrapper, snapshots) = Counting();
+        using var scope = ProcessListScope.Begin();
+
+        // Act - a part of a read on the thread pool, and one on a thread of its own (as the UI Automation walk runs)
+        await Task.Run(() => wrapper.GetProcessList());
+        var thread = new Thread(() => wrapper.GetProcessList());
+        thread.Start();
+        thread.Join();
+
+        // Assert
+        snapshots().Should().Be(1);
+    }
+
+    [Fact]
+    public void GetProcessList_AfterTheScopeEnds_TakesANewSnapshot()
+    {
+        // Arrange
+        var (wrapper, snapshots) = Counting();
+        using (ProcessListScope.Begin())
+        {
+            wrapper.GetProcessList();
+        }
+
+        // Act
+        wrapper.GetProcessList();
+
+        // Assert
+        snapshots().Should().Be(2);
+    }
+
+    [Fact]
+    public void GetProcessList_OfTwoWrappers_InOneScope_TakesASnapshotForEach()
+    {
+        // Arrange
+        var (one, oneSnapshots) = Counting();
+        var (other, otherSnapshots) = Counting();
+
+        // Act
+        using var scope = ProcessListScope.Begin();
+        one.GetProcessList();
+        other.GetProcessList();
+
+        // Assert
+        oneSnapshots().Should().Be(1);
+        otherSnapshots().Should().Be(1);
+    }
+
+    /// <summary>A wrapper whose process list is a fixed list, and the number of snapshots it took.</summary>
+    private static (NativeProcessWrapper Wrapper, Func<int> Snapshots) Counting()
+    {
+        var count = 0;
+        var wrapper = new NativeProcessWrapper(snapshot: () =>
+        {
+            Interlocked.Increment(ref count);
+            return new Dictionary<int, (int ParentProcessId, string ImageName)> { [500] = (400, "app.exe") };
+        });
+        return (wrapper, () => Volatile.Read(ref count));
+    }
 }

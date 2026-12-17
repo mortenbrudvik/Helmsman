@@ -155,7 +155,8 @@ public class NativeProcessWrapper : INativeProcessWrapper
 
     public nint GetConsoleWindow() => NativeMethods.Kernel32.GetConsoleWindow();
 
-    public IReadOnlyDictionary<int, (int ParentProcessId, string ImageName)>? GetProcessList() => _snapshot();
+    /// <summary>The running processes: one snapshot for every read inside a <see cref="ProcessListScope"/>.</summary>
+    public IReadOnlyDictionary<int, (int ParentProcessId, string ImageName)>? GetProcessList() => ProcessListScope.Read(this, _snapshot);
 
     public string? GetProcessImagePath(int processId)
     {

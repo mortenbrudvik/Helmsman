@@ -151,6 +151,9 @@ public sealed partial class ElementSearchService : IElementSearchService
         ArgumentNullException.ThrowIfNull(query);
         var stopwatch = Stopwatch.StartNew();
         var handle = query.WindowHandle;
+
+        // The popup list and the warm-up each list the processes: one snapshot serves this search
+        using var processes = ProcessListScope.Begin();
         var started = new SearchStarted
         {
             MaxResults = Math.Clamp(query.MaxResults, 1, MaxResultsLimit),

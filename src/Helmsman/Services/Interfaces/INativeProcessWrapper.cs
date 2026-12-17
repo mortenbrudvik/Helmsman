@@ -74,7 +74,8 @@ public interface INativeProcessWrapper
     /// <summary>
     /// Every running process with its parent's ID and image name (such as "chrome.exe"), from one process snapshot, or
     /// null when the list cannot be read. A parent ID can name a process that has exited, or a later process that
-    /// reused its PID: check start times before trusting it.
+    /// reused its PID: check start times before trusting it. Inside a <see cref="ProcessListScope"/>, the built-in wrapper
+    /// gives every call the same snapshot.
     /// </summary>
     IReadOnlyDictionary<int, (int ParentProcessId, string ImageName)>? GetProcessList();
 

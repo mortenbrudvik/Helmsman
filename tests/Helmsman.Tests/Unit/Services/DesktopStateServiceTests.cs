@@ -129,6 +129,47 @@ public class DesktopStateServiceTests
     }
 
     [Fact]
+    public async Task TheParts_OfOneRead_ShareOneProcessList_AndTheNextReadTakesANewOne()
+    {
+        // Arrange - the popups and the walk (its warm-up) each list the processes, as the real services do
+        var snapshots = 0;
+        var processes = new NativeProcessWrapper(snapshot: () =>
+        {
+            Interlocked.Increment(ref snapshots);
+            return new Dictionary<int, (int ParentProcessId, string ImageName)>();
+        });
+        _popups.Setup(p => p.GetPopupList(It.IsAny<nint>())).Returns(() =>
+        {
+            processes.GetProcessList();
+            return new PopupList([], false);
+        });
+        _popups.Setup(p => p.GetActivePopupsAsync(
+                It.IsAny<nint>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>(), It.IsAny<TimeSpan?>()))
+            .Returns((nint window, TimeSpan _, CancellationToken _, TimeSpan? _) => Task.Run(() =>
+            {
+                processes.GetProcessList();
+                return new ActivePopupsResult(true, window, "notes.txt - Notepad", true, [], 2);
+            }));
+        _elements.Setup(e => e.GetUIElementsAsync(It.IsAny<nint>(), It.IsAny<int>(), It.IsAny<UIElementFilter?>(),
+                It.IsAny<IProgress<OperationProgress>?>(), It.IsAny<CancellationToken>()))
+            .Returns((nint handle, int _, UIElementFilter? _, IProgress<OperationProgress>? _, CancellationToken _) => Task.Run(() =>
+            {
+                processes.GetProcessList();
+                return Walk(handle, Element("w4120035e7", "Button", "Save"));
+            }));
+        var sut = CreateSut();
+
+        // Act
+        await sut.GetStateAsync(Request(), CancellationToken.None);
+        var afterOne = Volatile.Read(ref snapshots);
+        await sut.GetStateAsync(Request(), CancellationToken.None);
+
+        // Assert - a second look reads the processes again
+        afterOne.Should().Be(1);
+        Volatile.Read(ref snapshots).Should().Be(2);
+    }
+
+    [Fact]
     public async Task TheElements_AreReadThroughTheSharedWalk_WithItsFiltersAndWarmUp()
     {
         await CreateSut().GetStateAsync(Request(maxElements: 40), CancellationToken.None);
