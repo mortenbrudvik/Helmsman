@@ -410,12 +410,12 @@ public partial class ElementActionTools
             (acted, changes) => acted with { Changes = changes });
 
     /// <summary>
-    /// True for an element code with which one act refuses before it acts: the element is disabled, offscreen or read-only, or
-    /// its window does not respond (or could not be brought to the front). Nothing was done, so nothing is read after it.
+    /// True for an element code with which one act refuses before it acts: the element is disabled or read-only, or its
+    /// window does not respond (or could not be brought to the front). Nothing was done, so nothing is read after it.
+    /// ElementOffscreen is not one: a click can find no point on screen after it brought the window to the front.
     /// </summary>
     private static bool RefusedBeforeActing(string? errorCode) => errorCode is nameof(UIElementErrorCode.ElementNotEnabled) or
-        nameof(UIElementErrorCode.ElementOffscreen) or nameof(UIElementErrorCode.ElementReadOnly) or
-        nameof(UIElementErrorCode.NotResponding);
+        nameof(UIElementErrorCode.ElementReadOnly) or nameof(UIElementErrorCode.NotResponding);
 
     /// <summary>
     /// menu_path (roadmap M3.5): the path's items (<paramref name="path"/>, the value argument), each acted on through

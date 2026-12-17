@@ -559,7 +559,6 @@ public class ElementActionToolTests
     [InlineData("PausedByUser")]
     [InlineData("BlockedByModal")]
     [InlineData("ElementNotEnabled")]
-    [InlineData("ElementOffscreen")]
     [InlineData("ElementReadOnly")]
     [InlineData("NotResponding")]
     public async Task ObserveChanges_ActRefusedBeforeItWasTried_HasNoChanges_AndNoReadAfter(string errorCode)
@@ -579,6 +578,27 @@ public class ElementActionToolTests
 
         result.Payload<ElementActionResult>().Changes.Should().BeNull("a refused act changed nothing");
         reads.Should().Be(1, "only the read before, made before the refusal was known");
+    }
+
+    [Fact]
+    public async Task ObserveChanges_ElementOffscreen_IsStillCompared()
+    {
+        // A click can find no point on screen after it brought the window to the front: that act was not refused before acting
+        var sut = CreateObservingSut();
+        var reads = 0;
+        _desktopState.Setup(s => s.GetStateAsync(It.IsAny<DesktopStateRequest>(), It.IsAny<CancellationToken>()))
+            .Callback(() => reads++)
+            .ReturnsAsync((DesktopStateRequest request, CancellationToken _) => new DesktopStateSnapshot(
+                new DesktopState(true, request.Window ?? 0x77, "before", null, SessionLockState.Unlocked, null, null,
+                    new DesktopInputState(false), null, null, null, null, null, null, 9), null));
+        _actions.Setup(a => a.ActAsync(It.IsAny<ElementActionRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ElementActionResult(false, "click", "w1e7", Handle,
+                Error: "The element has no point on screen to click.", ErrorCode: "ElementOffscreen"));
+
+        var result = await sut.ElementAction(ElementActionKind.Click, @ref: "w1e7", observe: ObserveMode.Changes);
+
+        result.Payload<ElementActionResult>().Changes.Should().NotBeNull("the window may have come to the front");
+        reads.Should().BeGreaterThan(1);
     }
 
     [Theory]
