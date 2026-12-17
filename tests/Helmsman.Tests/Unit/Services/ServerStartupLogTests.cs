@@ -151,6 +151,31 @@ public class ServerStartupLogTests
     }
 
     [Fact]
+    public async Task StartAsync_NamesThePresetAndTheToolsItLeavesOut()
+    {
+        _system.Setup(s => s.GetDpiAwareness()).Returns(DpiAwareness.PerMonitorV2);
+        var selection = ToolsetSelection.FromEnvironment(
+            name => name == ToolsetSelection.ToolsetsVariable ? Toolsets.LeanPreset : null, Toolsets.Server);
+        var options = new McpServerOptions { ToolCollection = [McpServerTool.Create(() => "x", new() { Name = "get_control_status" })] };
+
+        await new ServerStartupLog(_system.Object, selection, Options.Create(options), _logger).StartAsync(CancellationToken.None);
+
+        _logger.Entries.Should().Contain(e => e.Level == LogLevel.Information && e.Message.StartsWith("Preset lean") &&
+                                              e.Message.Contains("take_screenshot") && !e.Message.Contains("element_action"));
+    }
+
+    [Fact]
+    public async Task StartAsync_WithoutAPreset_LogsNoPresetLine()
+    {
+        _system.Setup(s => s.GetDpiAwareness()).Returns(DpiAwareness.PerMonitorV2);
+
+        await new ServerStartupLog(_system.Object, ToolsetSelection.All(), Options.Create(new McpServerOptions()), _logger)
+            .StartAsync(CancellationToken.None);
+
+        _logger.Entries.Should().NotContain(e => e.Message.StartsWith("Preset"));
+    }
+
+    [Fact]
     public async Task StartAsync_NoToolServed_IsAWarning()
     {
         _system.Setup(s => s.GetDpiAwareness()).Returns(DpiAwareness.PerMonitorV2);

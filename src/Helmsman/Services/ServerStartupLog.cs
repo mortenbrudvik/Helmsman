@@ -93,6 +93,14 @@ public sealed class ServerStartupLog(
             selection.ReadOnly ? $"on ({ToolsetSelection.ReadOnlyVariable}: only tools annotated read-only)" : "off",
             selection.ExcludedTools.Count == 0 ? "none" : string.Join(", ", selection.ExcludedTools));
 
+        if (selection.Presets.Count > 0)
+        {
+            logger?.LogInformation(
+                "Preset {Presets}: of the toolsets above, it leaves out {LeftOut}",
+                string.Join(", ", selection.Presets),
+                selection.LeftOutByPreset.Count == 0 ? "no tool" : string.Join(", ", selection.LeftOutByPreset));
+        }
+
         foreach (var warning in selection.Warnings)
         {
             logger?.LogWarning("{ToolsetWarning}", warning);

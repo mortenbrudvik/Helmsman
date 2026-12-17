@@ -188,4 +188,19 @@ public sealed record ToolsetInfo(
     int ServedTools,
     IReadOnlyList<string>? Moved = null,
     IReadOnlyList<string>? Resources = null,
-    IReadOnlyList<string>? Prompts = null);
+    IReadOnlyList<string>? Prompts = null)
+{
+    /// <summary>
+    /// The presets HELMSMAN_TOOLSETS starts from or adds, such as lean, which serve single tools of their toolsets; null when
+    /// none is chosen. A property of the body, not of the constructor, so the constructor and Deconstruct of 4.4.0 stay as
+    /// they were.
+    /// </summary>
+    public IReadOnlyList<string>? Presets { get; init; }
+
+    /// <summary>
+    /// The tools of the enabled toolsets that the presets leave out, because no toolset was named or added whole beside them
+    /// (HELMSMAN_TOOLSETS=lean,+input serves the whole input toolset); null when none is left out. A property of the body,
+    /// as <see cref="Presets"/> is.
+    /// </summary>
+    public IReadOnlyList<string>? LeftOutByPreset { get; init; }
+}
