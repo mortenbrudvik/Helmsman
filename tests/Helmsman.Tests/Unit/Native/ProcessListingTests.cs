@@ -242,6 +242,28 @@ public class ProcessListingTests
         count.Should().Be(2);
     }
 
+    [Fact]
+    public void GetProcessList_InAScope_DoesNotKeepASnapshotThatThrew()
+    {
+        // Arrange - the first snapshot throws, the second reads
+        var count = 0;
+        var wrapper = new NativeProcessWrapper(snapshot: () => Interlocked.Increment(ref count) == 1
+            ? throw new InvalidOperationException("snapshot failed")
+            : new Dictionary<int, (int ParentProcessId, string ImageName)> { [500] = (400, "app.exe") });
+
+        // Act
+        using var scope = ProcessListScope.Begin();
+        var failed = wrapper.Invoking(w => w.GetProcessList());
+        failed.Should().Throw<InvalidOperationException>();
+        var next = wrapper.GetProcessList();
+        var shared = wrapper.GetProcessList();
+
+        // Assert - the exception is not kept: the next part of the read tries again, and shares the list it gets
+        next.Should().NotBeNull();
+        shared.Should().BeSameAs(next);
+        count.Should().Be(2);
+    }
+
     /// <summary>A wrapper whose process list is a fixed list, and the number of snapshots it took.</summary>
     private static (NativeProcessWrapper Wrapper, Func<int> Snapshots) Counting()
     {
