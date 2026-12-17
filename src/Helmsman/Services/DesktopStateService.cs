@@ -582,9 +582,13 @@ public sealed class DesktopStateService : IDesktopStateService
             return null;
         }
 
-        // The value is left out: get_focused_element reads it when it is needed (never for a password field)
+        // The value is left out: get_focused_element reads it when it is needed (never for a password field). Only its hash is
+        // kept, never serialized, so observe 'changes' can say that it changed
         return new DesktopFocus(element.Ref, element.ControlType, element.Name, AppText.Cut(NullIfEmpty(element.AutomationId)),
-            element.Bounds, focused.WindowHandle, focused.ProcessName, element.IsPassword ? true : null);
+            element.Bounds, focused.WindowHandle, focused.ProcessName, element.IsPassword ? true : null)
+        {
+            ValueStamp = element.IsPassword || element.Value == null ? null : StringComparer.Ordinal.GetHashCode(element.Value)
+        };
     }
 
     /// <summary>

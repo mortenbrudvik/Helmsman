@@ -161,6 +161,12 @@ public record ClickResult(
     /// after it, as element_action's observed; serialized last. Null without observe.
     /// </summary>
     public DesktopState? Observed { get; init; }
+
+    /// <summary>
+    /// With observe 'changes': what changed in the window the input was for, from just before the input to after it;
+    /// serialized last. Null without observe 'changes'.
+    /// </summary>
+    public ObservedChanges? Changes { get; init; }
 }
 
 /// <summary>
@@ -257,6 +263,9 @@ public record TypeTextResult(
 
     /// <inheritdoc cref="ClickResult.Observed"/>
     public DesktopState? Observed { get; init; }
+
+    /// <inheritdoc cref="ClickResult.Changes"/>
+    public ObservedChanges? Changes { get; init; }
 }
 
 /// <summary>
@@ -318,6 +327,9 @@ public record SendKeysResult(
 
     /// <inheritdoc cref="ClickResult.Observed"/>
     public DesktopState? Observed { get; init; }
+
+    /// <inheritdoc cref="ClickResult.Changes"/>
+    public ObservedChanges? Changes { get; init; }
 }
 
 /// <summary>

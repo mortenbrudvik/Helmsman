@@ -86,7 +86,9 @@ public class ElementActionRealizeToolTests
 
         await CreateSut().ElementAction(ElementActionKind.Realize, handle: Handle, name: name, nameMatch: nameMatch, automationId: automationId);
 
-        _queries.Should().ContainSingle().Which.SearchVirtualized.Should().Be(searchVirtualized);
+        // The first query is the action's; one after it, without criteria, looks for ElementNotFound's candidates
+        _queries[0].SearchVirtualized.Should().Be(searchVirtualized);
+        _queries.Skip(1).Should().OnlyContain(q => q.Name == null && q.AutomationId == null);
     }
 
     [Fact]
@@ -94,7 +96,8 @@ public class ElementActionRealizeToolTests
     {
         await CreateSut().ElementAction(ElementActionKind.Invoke, handle: Handle, name: "Item 05000");
 
-        _queries.Should().ContainSingle().Which.SearchVirtualized.Should().BeFalse("an item that is not realized cannot be invoked: realize it first");
+        _queries[0].SearchVirtualized.Should().BeFalse("an item that is not realized cannot be invoked: realize it first");
+        _queries.Skip(1).Should().OnlyContain(q => q.Name == null && q.AutomationId == null);
     }
 
     [Theory]

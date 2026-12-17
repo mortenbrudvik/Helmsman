@@ -66,7 +66,14 @@ public enum ObserveMode
 
     /// <summary>As state, plus a capture of the window as image content.</summary>
     [JsonStringEnumMemberName("screenshot")]
-    Screenshot
+    Screenshot,
+
+    /// <summary>
+    /// What changed: get_desktop_state's read of the window before the action and again after it, compared, returned as
+    /// <c>changes</c> (<see cref="ObservedChanges"/>) instead of the whole observation.
+    /// </summary>
+    [JsonStringEnumMemberName("changes")]
+    Changes
 }
 
 /// <summary>What get_desktop_state reads (roadmap M3.12); the tool builds it from its arguments.</summary>
@@ -132,7 +139,15 @@ public sealed record DesktopFocus(
     BoundsDto? Bounds,
     long? WindowHandle,
     string? ProcessName,
-    bool? IsPassword = null);
+    bool? IsPassword = null)
+{
+    /// <summary>
+    /// A hash of the focused element's value as the focus read had it, never serialized, so observe 'changes' can tell that
+    /// the value changed without returning it; null for a password field and when the read had no value.
+    /// </summary>
+    [JsonIgnore]
+    public int? ValueStamp { get; init; }
+}
 
 /// <summary>The input state get_desktop_state reports: the pause and the keys Windows reports, read only.</summary>
 /// <param name="Paused">True while the server's input is paused (PausedBy says how): input tools return PausedByUser.</param>
@@ -211,3 +226,59 @@ public sealed record DesktopState(
 
 /// <summary>get_desktop_state's observation and, when a capture was asked for and made, its image.</summary>
 public sealed record DesktopStateSnapshot(DesktopState State, EncodedImage? Image);
+
+/// <summary>
+/// What observe 'changes' returns: get_desktop_state's read of the window acted on before the action, compared with the same
+/// read after it. Element lines are get_desktop_state's lines without indentation, matched by ref; a line that only moved or
+/// changed size is not a change (<see cref="Moved"/> counts them).
+/// </summary>
+/// <param name="Changed">False when the two reads hold the same lines and the window in front, the focus and the popups did
+/// not change; null when the reads could not be compared (<see cref="Warning"/> says why, and the result's observed holds the
+/// read after the action).</param>
+/// <param name="WindowHandle">The window read after the action: the window acted on, or, when it closed or another window
+/// was read, that window (<see cref="Added"/> then lists its lines).</param>
+/// <param name="WindowTitle">Its title.</param>
+/// <param name="TitleWas">The window's title before the action, when it changed.</param>
+/// <param name="WindowClosed">True when the window read before the action is no window any more.</param>
+/// <param name="WindowWas">The window read before the action, when another window was read after it.</param>
+/// <param name="Foreground">The window in front, when another window than before is in front.</param>
+/// <param name="PopupsOpened">The popups that opened, one line each: handle, kind and title.</param>
+/// <param name="PopupsClosed">The handles of the popups that closed.</param>
+/// <param name="Focus">The element that has keyboard focus now, as an element line, when the focus moved.</param>
+/// <param name="FocusValueChanged">True when the focus stayed on its element and that element's value changed (the value is
+/// not returned; never compared for a password field).</param>
+/// <param name="Added">The element lines that are new, with their refs and bounds, at most 30; a popup's or the window's lines
+/// follow get_desktop_state's '#' header line.</param>
+/// <param name="AddedMore">How many more new lines there are.</param>
+/// <param name="Removed">The element lines that are gone, without bounds, at most 10.</param>
+/// <param name="RemovedMore">How many more lines are gone.</param>
+/// <param name="Updated">The lines whose name, identity, enabled or offscreen state changed, as they are now, each followed by
+/// what it was, such as <c>(was 'Save')</c> or <c>(was disabled)</c>; at most 10.</param>
+/// <param name="UpdatedMore">How many more lines changed.</param>
+/// <param name="Moved">How many elements only moved or changed size.</param>
+/// <param name="Truncated">True when a read held fewer lines than the window has (maxElements, the deadline): a line at the
+/// edge of the read may show as added or removed.</param>
+/// <param name="Errors">The target and elements errors of the read after the action.</param>
+/// <param name="Warning">Why the reads could not be compared, or what limits the comparison.</param>
+public sealed record ObservedChanges(
+    bool? Changed,
+    long WindowHandle = 0,
+    string? WindowTitle = null,
+    string? TitleWas = null,
+    bool? WindowClosed = null,
+    long? WindowWas = null,
+    DesktopWindow? Foreground = null,
+    string? PopupsOpened = null,
+    IReadOnlyList<long>? PopupsClosed = null,
+    string? Focus = null,
+    bool? FocusValueChanged = null,
+    string? Added = null,
+    int? AddedMore = null,
+    string? Removed = null,
+    int? RemovedMore = null,
+    string? Updated = null,
+    int? UpdatedMore = null,
+    int? Moved = null,
+    bool? Truncated = null,
+    IReadOnlyList<DesktopStateError>? Errors = null,
+    string? Warning = null);

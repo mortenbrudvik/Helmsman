@@ -114,6 +114,9 @@ public record DragResult(
     /// <inheritdoc cref="ClickResult.Observed"/>
     public DesktopState? Observed { get; init; }
 
+    /// <inheritdoc cref="ClickResult.Changes"/>
+    public ObservedChanges? Changes { get; init; }
+
     /// <summary>
     /// Takeover detection (roadmap M7.4, TakeoverMessages.For): with HELMSMAN_TAKEOVER_DETECTION=warn, the user used the keyboard
     /// or mouse while the drag ran, so it may have gone elsewhere; with warn or stop, detection did not work for all or part
