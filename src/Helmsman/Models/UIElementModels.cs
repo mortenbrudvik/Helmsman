@@ -419,6 +419,13 @@ public record UIElementDetails(
     [JsonIgnore]
     public int? ValueHash { get; init; }
 
+    /// <summary>
+    /// True when the element supports the Text pattern (a terminal, a document), whose text is never read here, so observe
+    /// 'changes' knows it cannot see typing into it. Never serialized.
+    /// </summary>
+    [JsonIgnore]
+    public bool HasTextPattern { get; init; }
+
     /// <summary>This element with its AutomationId cut to <see cref="AppText.MaxLength"/> characters (roadmap M3.F31); itself when it needed none.</summary>
     public UIElementDetails Bounded() => AppText.Cut(AutomationId) is var id && id == AutomationId ? this : this with { AutomationId = id };
 }

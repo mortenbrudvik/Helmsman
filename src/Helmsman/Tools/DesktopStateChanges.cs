@@ -63,7 +63,8 @@ public static partial class DesktopStateChanges
         var opened = afterPopups.Where(p => beforePopups.All(b => b.Handle != p.Handle)).Select(PopupLine).ToList();
         var closed = beforePopups.Where(b => afterPopups.All(p => p.Handle != b.Handle)).Select(b => b.Handle).ToList();
 
-        // What the reads cannot show: a password's value is never read, and a value read in one of them only is no change
+        // What the reads cannot show: a password's value and the text of a terminal or a document are never read, and a value
+        // read in one of them only is no change
         string? focus = null;
         bool? valueChanged = null;
         string? unseen = null;
@@ -84,6 +85,10 @@ public static partial class DesktopStateChanges
             else if (now.ValueStamp != was.ValueStamp)
             {
                 unseen = StatesUnseen;
+            }
+            else if (now.ContentUnread || was.ContentUnread)
+            {
+                unseen = TextUnseen;
             }
         }
 
@@ -173,6 +178,10 @@ public static partial class DesktopStateChanges
     /// <summary>Why nothing differing does not mean that nothing changed: the focused element is a password field.</summary>
     private const string PasswordUnseen =
         "changed is null: nothing differs, but the focus is in a password field, whose value is never read.";
+
+    /// <summary>Why nothing differing does not mean that nothing changed: the focused element's content is not a value.</summary>
+    private const string TextUnseen =
+        "changed is null: nothing differs, but the focused element's text is not read, so a change to it cannot be seen.";
 
     /// <summary>Why nothing differing does not mean that nothing changed: some states or values were not read.</summary>
     private const string StatesUnseen =

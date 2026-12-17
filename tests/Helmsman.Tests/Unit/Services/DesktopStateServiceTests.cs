@@ -227,6 +227,30 @@ public class DesktopStateServiceTests
         state.Focus!.ValueStamp.Should().Be(1234, "an edit past the returned part of a long value must change the stamp");
     }
 
+    [Theory]
+    [InlineData("Pane", true, false, null, true)]
+    [InlineData("Document", false, false, null, true)]
+    [InlineData("Edit", false, false, null, true)]
+    [InlineData("Edit", true, false, 1234, false)]
+    [InlineData("Edit", false, true, null, false)]
+    [InlineData("Button", false, false, null, false)]
+    public async Task AFocusedElementWhoseContentOnlyTheTextPatternShows_IsMarkedUnread(
+        string controlType, bool textPattern, bool password, int? valueHash, bool unread)
+    {
+        // A terminal, a document or an edit without a value: typing into it changes nothing a value hash would show
+        _inspection.Setup(i => i.GetFocusedElementAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusedElementResult(true,
+                new UIElementDetails("Content", controlType, null, null, "Win32", new BoundsDto(8, 80, 1200, 700),
+                    true, false, true, true, password, [], Ref: "w4120035e3") { ValueHash = valueHash, HasTextPattern = textPattern },
+                Notepad, "notes.txt - Notepad", 4242, "notepad", 3));
+
+        var (state, _) = await CreateSut().GetStateAsync(Request(), CancellationToken.None);
+
+        state.Focus!.ContentUnread.Should().Be(unread);
+        System.Text.Json.JsonSerializer.Serialize(state, ToolJson.SerializerOptions).Should().NotContain("ContentUnread",
+            "it is for observe 'changes' only").And.NotContain("contentUnread");
+    }
+
     [Fact]
     public async Task APasswordFieldInFocus_HasNoValueStamp()
     {

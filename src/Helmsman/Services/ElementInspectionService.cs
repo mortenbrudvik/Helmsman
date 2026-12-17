@@ -373,7 +373,8 @@ public class ElementInspectionService : IElementInspectionService
             ValueTruncated: truncated)
         {
             // Of the whole value, so that observe 'changes' sees an edit past the cut
-            ValueHash = whole == null ? null : StringComparer.Ordinal.GetHashCode(whole)
+            ValueHash = whole == null ? null : StringComparer.Ordinal.GetHashCode(whole),
+            HasTextPattern = interaction.HasTextPattern
         };
 
         var element = _registry == null

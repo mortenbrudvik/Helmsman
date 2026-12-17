@@ -154,6 +154,13 @@ public sealed record DesktopFocus(
     /// </summary>
     [JsonIgnore]
     public int? ValueStamp { get; init; }
+
+    /// <summary>
+    /// True when the focused element shows content that no value holds (it supports the Text pattern, or is a Document, or an
+    /// Edit without a value read) and it is no password field, so observe 'changes' cannot see typing into it. Never serialized.
+    /// </summary>
+    [JsonIgnore]
+    public bool ContentUnread { get; init; }
 }
 
 /// <summary>The input state get_desktop_state reports: the pause and the keys Windows reports, read only.</summary>

@@ -175,10 +175,14 @@ public sealed class Uia3Tree : IUiaTree
         return UiaComErrors.Run(() =>
         {
             var cached = element.BuildUpdatedCache(client.InteractionRequest);
+            var patterns = CachedPatterns(cached);
             return new UiaNodeInteraction(
                 IsKeyboardFocusable: CachedBool(cached, UiaIds.IsKeyboardFocusableProperty),
                 HasKeyboardFocus: CachedBool(cached, UiaIds.HasKeyboardFocusProperty),
-                ActionPatterns: UiaPatternNames.Actions(CachedPatterns(cached)));
+                ActionPatterns: UiaPatternNames.Actions(patterns))
+            {
+                HasTextPattern = (patterns & UiaPatterns.Text) != 0
+            };
         });
     }
 

@@ -135,7 +135,10 @@ public sealed class FakeUiaTree : IUiaTree
         _reads.Enqueue($"Interaction:{fake.Name}");
         ThrowIfSet(fake.InteractionException);
         ThrowIfUnrealized(fake);
-        return new UiaNodeInteraction(fake.IsKeyboardFocusable, fake.HasKeyboardFocus, fake.ActionPatterns);
+        return new UiaNodeInteraction(fake.IsKeyboardFocusable, fake.HasKeyboardFocus, fake.ActionPatterns)
+        {
+            HasTextPattern = (fake.Patterns & UiaPatterns.Text) != 0
+        };
     }
 
     public bool IsInteractable(IUiaNode node)

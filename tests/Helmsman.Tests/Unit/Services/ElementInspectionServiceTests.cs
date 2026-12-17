@@ -129,6 +129,21 @@ public class ElementInspectionServiceTests
     }
 
     [Fact]
+    public async Task GetFocusedElement_OfATextPatternElement_SaysSo_WithoutReadingItsText()
+    {
+        // Arrange - a terminal: its content is exposed by the Text pattern only
+        _tree.Focused = BuildForm(new FakeUiaNode("Pane", "Terminal") { ProcessId = 4242, OtherPatterns = UiaPatterns.Text });
+
+        // Act
+        var result = await CreateSut().GetFocusedElementAsync(Timeout);
+
+        // Assert
+        result.Element!.HasTextPattern.Should().BeTrue();
+        result.Element.Value.Should().BeNull();
+        result.Element.ValueHash.Should().BeNull();
+    }
+
+    [Fact]
     public async Task GetFocusedElement_RunsOnTheWorkerWithTheTimeout()
     {
         // Arrange

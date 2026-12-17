@@ -171,6 +171,45 @@ public class DesktopStateChangesTests
     }
 
     [Fact]
+    public void Compare_FocusedContentThatOnlyTheTextPatternShows_NothingElseDiffers_IsUnknownNotUnchanged()
+    {
+        // Text typed into a terminal or a document changes no value the reads hold: they cannot say nothing changed
+        var focus = Focus("w1e2", "Document", "Terminal", null) with { ContentUnread = true };
+
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = focus }, Read(Form) with { Focus = focus },
+            beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Equal("changed is null: nothing differs, but the focused element's text is not read, so a change to it cannot be seen.",
+            changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_FocusedContentThatOnlyTheTextPatternShows_SomethingElseDiffers_IsChanged()
+    {
+        var focus = Focus("w1e2", "Document", "Terminal", null) with { ContentUnread = true };
+        var after = Form.Replace("80x24 [disabled]", "80x24", StringComparison.Ordinal);
+
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = focus }, Read(after) with { Focus = focus },
+            beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Null(changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_FocusedEditWithAValue_NothingDiffers_IsUnchanged()
+    {
+        var focus = Focus("w1e2", "Edit", "Name", "name") with { ValueStamp = 5 };
+
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = focus }, Read(Form) with { Focus = focus },
+            beforeWindowGone: false);
+
+        Assert.False(changes.Changed);
+        Assert.Null(changes.Warning);
+    }
+
+    [Fact]
     public void Compare_FocusedPasswordField_SomethingElseDiffers_IsChanged()
     {
         var focus = Focus("w1e2", "Edit", "Pin", null, password: true);

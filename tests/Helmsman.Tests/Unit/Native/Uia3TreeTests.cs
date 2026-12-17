@@ -655,6 +655,25 @@ public class Uia3TreeTests
         }
 
         element.Verify(e => e.GetCurrentPropertyValue(It.IsAny<int>()), Times.Never);
+        interaction.HasTextPattern.Should().BeFalse();
+    }
+
+    [Fact]
+    public void ReadInteraction_SaysWhenTheTextPatternIsAvailable_FromTheSameCall()
+    {
+        // Arrange - a terminal or a document: its content is exposed by the Text pattern only, not by a value
+        var sut = CreateSut();
+        var cached = Cached(null, 50030, focusable: true, availablePatternProperties: [UiaIds.IsTextPatternAvailableProperty]);
+        var (node, element, requests) = CachedBy(sut, cached);
+
+        // Act
+        var interaction = sut.ReadInteraction(node);
+
+        // Assert
+        interaction.HasTextPattern.Should().BeTrue();
+        interaction.ActionPatterns.Should().BeEmpty();
+        requests.Should().ContainSingle();
+        element.Verify(e => e.GetCurrentPropertyValue(It.IsAny<int>()), Times.Never);
     }
 
     [Theory]

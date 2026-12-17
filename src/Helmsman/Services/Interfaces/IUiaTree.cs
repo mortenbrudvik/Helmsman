@@ -249,7 +249,14 @@ public record UiaNodeProperties(
 public record UiaNodeInteraction(
     bool IsKeyboardFocusable,
     bool HasKeyboardFocus,
-    IReadOnlyList<string> ActionPatterns);
+    IReadOnlyList<string> ActionPatterns)
+{
+    /// <summary>
+    /// True when the node supports the Text pattern, read in the same call: a terminal or a document shows its content that
+    /// way, not as a value. False when the tree does not read it (UI Automation 2).
+    /// </summary>
+    public bool HasTextPattern { get; init; }
+}
 
 /// <summary>How a node describes itself to assistive technology (<see cref="IUiaTree.ReadDescription"/>).</summary>
 /// <param name="HelpText">The help text (often a tooltip), or null.</param>
