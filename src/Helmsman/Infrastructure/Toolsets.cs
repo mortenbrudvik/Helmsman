@@ -23,6 +23,16 @@ public sealed record Toolset(string Name, bool OnByDefault, string Description, 
 public sealed record MovedTool(string Tool, string FormerToolset, string? Replacement = null);
 
 /// <summary>
+/// A named set of single tools that HELMSMAN_TOOLSETS can start from instead of default, such as lean: the tools an agent
+/// needs for most desktop tasks, without the rest of their toolsets. The toolsets of its tools are on, and the other tools
+/// of those toolsets are left out until a toolset is named or added whole beside it. The always-on toolset comes with it.
+/// </summary>
+/// <param name="Name">The name HELMSMAN_TOOLSETS uses, lower case; no toolset, keyword or retired name has it.</param>
+/// <param name="Description">What the preset is for, for the docs and the log.</param>
+/// <param name="Tools">The tools, by name; each is a tool of a toolset of the catalog.</param>
+public sealed record ToolPreset(string Name, string Description, IReadOnlyList<string> Tools);
+
+/// <summary>
 /// The toolsets of a server: every tool belongs to at most one, and one toolset is always on (it reports the server's
 /// state and the user's control over it, which an agent needs whatever else is turned off). One tool of it can be
 /// always served: the tool that tells the agent which tools are off and why, which HELMSMAN_EXCLUDE_TOOLS cannot drop.
@@ -33,7 +43,7 @@ public sealed class ToolsetCatalog
     private readonly Dictionary<string, MovedTool> _moves = new(StringComparer.OrdinalIgnoreCase);
 
     public ToolsetCatalog(string alwaysOn, IReadOnlyList<Toolset> toolsets, string? alwaysServedTool = null, IReadOnlyList<MovedTool>? moved = null,
-        IReadOnlyList<string>? retired = null)
+        IReadOnlyList<string>? retired = null, IReadOnlyList<ToolPreset>? presets = null)
     {
         ArgumentNullException.ThrowIfNull(toolsets);
         if (toolsets.Select(t => t.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != toolsets.Count)
@@ -102,7 +112,52 @@ public sealed class ToolsetCatalog
         }
 
         RetiredNames = retired ?? [];
+        Presets = ReadPresets(presets ?? []);
     }
+
+    private List<ToolPreset> ReadPresets(IReadOnlyList<ToolPreset> presets)
+    {
+        var read = new List<ToolPreset>();
+        foreach (var preset in presets)
+        {
+            if (Find(preset.Name) != null)
+            {
+                throw new ArgumentException($"The preset '{preset.Name}' has the name of a toolset.", nameof(presets));
+            }
+
+            if (ToolsetSelection.IsKeyword(preset.Name) || IsRetired(preset.Name))
+            {
+                throw new ArgumentException($"The preset '{preset.Name}' has the name of a keyword or a retired name.", nameof(presets));
+            }
+
+            if (read.Any(p => string.Equals(p.Name, preset.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new ArgumentException($"There are two presets named '{preset.Name}'.", nameof(presets));
+            }
+
+            var tools = new List<string>();
+            foreach (var tool in preset.Tools)
+            {
+                if (ToolsetOf(tool) == null)
+                {
+                    throw new ArgumentException($"The preset '{preset.Name}' names '{tool}', which is a tool of no toolset.", nameof(presets));
+                }
+
+                tools.Add(_byTool.Keys.First(t => string.Equals(t, tool, StringComparison.OrdinalIgnoreCase)));
+            }
+
+            read.Add(preset with { Name = preset.Name.ToLowerInvariant(), Tools = tools });
+        }
+
+        return read;
+    }
+
+    /// <summary>The presets HELMSMAN_TOOLSETS can start from instead of default, in the order the docs list them.</summary>
+    public IReadOnlyList<ToolPreset> Presets { get; }
+
+    /// <summary>The preset with this name (any case), or null.</summary>
+    public ToolPreset? FindPreset(string name) =>
+        Presets.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// The names of the tools and toolsets a major release removed (3.0.0: the nine tools 2.2.0 replaced and their
@@ -160,6 +215,12 @@ public static class Toolsets
 {
     /// <summary>The always-on toolset.</summary>
     public const string ServerToolset = "server";
+
+    /// <summary>
+    /// The preset for agents that should finish desktop tasks fast: HELMSMAN_TOOLSETS=lean serves about a third of the
+    /// default tool list's tokens (ToolPayloadBudgetTests.LeanToolListTokenBudget), which an agent reads again every round.
+    /// </summary>
+    public const string LeanPreset = "lean";
 
     public static ToolsetCatalog Server { get; } = new(
         ServerToolset,
@@ -258,7 +319,24 @@ public static class Toolsets
             new("snap_windows_batch", "windows"),
             new("set_windows_state_batch", "windows"),
         ],
-        retired: [RemovedTools.Toolset, .. RemovedTools.Replacements.Keys]);
+        retired: [RemovedTools.Toolset, .. RemovedTools.Replacements.Keys],
+        // The observe-act loop and nothing else. get_desktop_state lists the windows (no find_windows), the input tools bring
+        // their window to the front (no focus_window), wait_for_element waits for the window first (no wait_for_window), and
+        // element_action and press_keys scroll (no scroll). capture_window is in because get_desktop_state's and observe's
+        // screenshots are served only beside it. Its tools and budget are pinned in ToolPayloadBudgetTests
+        presets:
+        [
+            new(LeanPreset,
+                "The observe-act loop for agents that should finish desktop tasks fast: observe the desktop, find, read and " +
+                "wait for elements, act on them, click and type, a window capture, a launch and run_steps.",
+                [
+                    "capture_window",
+                    "get_desktop_state", "find_ui_elements", "read_element_text", "wait_for_element",
+                    "mouse_click", "type_text", "press_keys", "element_action", "file_dialog",
+                    "launch_application",
+                    "run_steps",
+                ]),
+        ]);
 
     /// <summary>
     /// Serves only the tools <paramref name="selection"/> chooses: registers the selection (get_server_info reports it)

@@ -362,6 +362,25 @@ public sealed class ServerInfoServiceTests : IDisposable
     }
 
     [Fact]
+    public void Read_ReportsThePresetAndTheToolsItLeavesOut()
+    {
+        // HELMSMAN_TOOLSETS=lean: the agent can tell why take_screenshot is missing although the capture toolset is on
+        var selection = ToolsetSelection.FromEnvironment(
+            name => name == ToolsetSelection.ToolsetsVariable ? Toolsets.LeanPreset : null, Toolsets.Server);
+
+        var info = CreateSut(selection).Read(Connection, servedTools: 16);
+
+        info.Toolsets.Presets.Should().Equal(Toolsets.LeanPreset);
+        info.Toolsets.LeftOutByPreset.Should().Contain("take_screenshot").And.Contain("send_keys")
+            .And.NotContain("element_action").And.NotContain("get_server_info");
+        info.Toolsets.Enabled.Should().Contain(Toolsets.ServerToolset).And.Contain("input").And.NotContain("windows");
+        info.Toolsets.ExcludedTools.Should().BeEmpty();
+        info.Toolsets.Source.Should().Be(ToolsetSelection.ToolsetsVariable);
+        CreateSut(ToolsetSelection.FromEnvironment(_ => null, Toolsets.Server)).Read(Connection, 66).Toolsets.Presets
+            .Should().BeNull("no preset was chosen");
+    }
+
+    [Fact]
     public void Read_SaysWhereTheToolsThatMovedOutOfTheDefaultWent()
     {
         // Roadmap M6.1: an agent that looks for snap_windows_batch finds it in the windows-batch toolset

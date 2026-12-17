@@ -8,7 +8,10 @@ namespace Helmsman.Infrastructure;
 /// <item><see cref="ToolsetsVariable"/>: the toolsets, separated by commas, semicolons or spaces. <c>default</c> stands
 /// for the toolsets that are on by default and <c>all</c> for every toolset. <c>+name</c> adds a toolset and <c>-name</c>
 /// removes one; with only such entries they change the default (<c>-browser,-process</c>). Not set: the default
-/// toolsets. The always-on toolset is always served.</item>
+/// toolsets. The always-on toolset is always served. A preset of the catalog (<see cref="ToolsetCatalog.Presets"/>, such as
+/// <c>lean</c>) is a base like <c>default</c> that names single tools: its tools are served, and the other tools of their
+/// toolsets are left out (<see cref="LeftOutByPreset"/>) unless a toolset is named or added whole beside it
+/// (<c>lean,+browser</c>). <c>+preset</c> adds a preset's tools; <c>-preset</c> cannot remove them and fails closed.</item>
 /// <item><see cref="ExcludeToolsVariable"/>: tools to leave out, whatever their toolset, by tool name or by toolset name
 /// (every tool of that toolset, and the tools that moved out of it); the catalog's always-served tool (get_server_info)
 /// stays. A tool that the toolsets in force do not serve can be excluded too (a name written before the tool moved to an
@@ -64,6 +67,9 @@ public sealed class ToolsetSelection
     private readonly HashSet<string> _enabled;
     private readonly HashSet<string> _excluded;
 
+    /// <summary>The tools of enabled toolsets that the presets chosen leave out (<see cref="LeftOutByPreset"/>).</summary>
+    private readonly HashSet<string> _leftOut;
+
     /// <summary>The only tools served (<see cref="Only"/>), or null when the toolsets decide.</summary>
     private readonly HashSet<string>? _only;
 
@@ -84,9 +90,13 @@ public sealed class ToolsetSelection
         IReadOnlyList<string> excludedTools,
         bool readOnly,
         IReadOnlyList<string> warnings,
-        HashSet<string>? only = null)
+        HashSet<string>? only = null,
+        ToolsetChoice? choice = null)
     {
         Catalog = catalog;
+        Presets = choice?.Presets ?? [];
+        LeftOutByPreset = choice?.LeftOut ?? [];
+        _leftOut = new HashSet<string>(LeftOutByPreset, StringComparer.OrdinalIgnoreCase);
         _enabled = new HashSet<string>(enabled, StringComparer.OrdinalIgnoreCase);
         Enabled = catalog.Toolsets.Select(t => t.Name).Where(_enabled.Contains).ToList();
         Disabled = catalog.Toolsets.Select(t => t.Name).Where(name => !_enabled.Contains(name)).ToList();
@@ -121,6 +131,15 @@ public sealed class ToolsetSelection
     /// </summary>
     public IReadOnlyList<string> ExcludedTools { get; }
 
+    /// <summary>The presets the selection starts from or adds (<see cref="ToolsetCatalog.Presets"/>), such as lean; empty when none.</summary>
+    public IReadOnlyList<string> Presets { get; }
+
+    /// <summary>
+    /// The tools of the toolsets in force that the presets leave out, because no toolset was named or added whole beside
+    /// them, in catalog order; empty when no preset is chosen. HELMSMAN_EXCLUDE_TOOLS and read-only mode apply on top.
+    /// </summary>
+    public IReadOnlyList<string> LeftOutByPreset { get; }
+
     /// <summary>True when only the tools annotated readOnlyHint are served (<see cref="ReadOnlyVariable"/>).</summary>
     public bool ReadOnly { get; }
 
@@ -150,6 +169,12 @@ public sealed class ToolsetSelection
             if (off.Count > 0)
             {
                 parts.Add($"the toolset{(off.Count == 1 ? "" : "s")} {string.Join(", ", off)}");
+            }
+
+            if (LeftOutByPreset.Count > 0)
+            {
+                parts.Add($"the tools the {string.Join(" and ", Presets)} preset{(Presets.Count == 1 ? "" : "s")} leave{(Presets.Count == 1 ? "s" : "")} " +
+                          "out of the toolsets it uses");
             }
 
             if (ReadOnly)
@@ -193,7 +218,7 @@ public sealed class ToolsetSelection
         ArgumentNullException.ThrowIfNull(catalog);
 
         var warnings = new List<string>();
-        var (enabled, source) = ReadToolsets(SettingNames.Read(environment, ToolsetsVariable), catalog, warnings);
+        var (choice, source) = ReadToolsets(SettingNames.Read(environment, ToolsetsVariable), catalog, warnings);
         var (excluded, unreadable) = ReadExcludedTools(Split(SettingNames.Read(environment, ExcludeToolsVariable)), catalog, warnings,
             ExcludeToolsVariable);
         if (unreadable.Count > 0)
@@ -202,12 +227,13 @@ public sealed class ToolsetSelection
             warnings.Add($"{ExcludeToolsVariable}: ignoring {string.Join(", ", unreadable.Select(e => $"'{e}'"))} could serve tools " +
                          $"the user meant to turn off, so only the '{catalog.AlwaysOn}' toolset is on, to be safe. Correct the " +
                          "value to serve more tools.");
-            (enabled, source) = (new[] { catalog.AlwaysOn }, ExcludeToolsVariable);
+            (choice, source) = (ToolsetChoice.AlwaysOnOnly(catalog), ExcludeToolsVariable);
         }
 
         var readOnly = ReadReadOnly(SettingNames.Read(environment, ReadOnlyVariable), warnings);
         // The always-on toolset is served whatever the value names or removes
-        var selection = new ToolsetSelection(catalog, enabled.Append(catalog.AlwaysOn), source, excluded, readOnly, warnings)
+        var selection = new ToolsetSelection(catalog, choice.Enabled.Append(catalog.AlwaysOn), source, excluded, readOnly, warnings,
+            choice: choice)
         {
             _readTheVariables = true,
             _environment = environment,
@@ -227,18 +253,19 @@ public sealed class ToolsetSelection
     /// <summary>
     /// The selection an app that embeds the engine makes in code, as <see cref="ToolsetsVariable"/>,
     /// <see cref="ExcludeToolsVariable"/> and <see cref="ReadOnlyVariable"/> would make it: the toolsets
-    /// <paramref name="toolsets"/> names (null: the toolsets that are on by default) and the always-on one, without
+    /// <paramref name="toolsets"/> names (null: the toolsets that are on by default) and the always-on one, or the tools of a
+    /// preset it names (such as <see cref="Toolsets.LeanPreset"/>) with the toolsets it names whole, without
     /// <paramref name="excludedTools"/> (tool names, or toolset names that stand for every tool of the toolset and every tool
     /// that moved out of it; the always-served tool stays, with a warning), and only the tools annotated read-only when
     /// <paramref name="readOnly"/> is true. A tool that moved out of a toolset is served only while the toolset it came from is
     /// on too, as with the variables. <see cref="Source"/> is "options".
     /// </summary>
-    /// <param name="toolsets">Toolset names, in any case; no keywords ("default", "all") and no "+" or "-".</param>
+    /// <param name="toolsets">Toolset and preset names, in any case; no keywords ("default", "all") and no "+" or "-".</param>
     /// <param name="excludedTools">Tool or toolset names to leave out.</param>
     /// <param name="readOnly">True to serve only the tools annotated read-only.</param>
     /// <param name="catalog">The toolsets; <see cref="Toolsets.Server"/> when null.</param>
     /// <exception cref="ArgumentException">
-    /// A name is not a toolset (of <paramref name="toolsets"/>) or a tool or toolset (of <paramref name="excludedTools"/>) of the
+    /// A name is not a toolset or preset (of <paramref name="toolsets"/>) or a tool or toolset (of <paramref name="excludedTools"/>) of the
     /// catalog; a name a major release removed counts as unknown. The message names every such name.
     /// </exception>
     public static ToolsetSelection For(IEnumerable<string>? toolsets = null, IEnumerable<string>? excludedTools = null,
@@ -248,7 +275,9 @@ public sealed class ToolsetSelection
         var named = toolsets?.ToList();
         var excludedNames = excludedTools?.ToList() ?? [];
 
-        var unknownToolsets = (named ?? []).Where(name => string.IsNullOrWhiteSpace(name) || toolsetCatalog.Find(name) == null).ToList();
+        var unknownToolsets = (named ?? [])
+            .Where(name => string.IsNullOrWhiteSpace(name) || (toolsetCatalog.Find(name) == null && toolsetCatalog.FindPreset(name) == null))
+            .ToList();
         var unknownExcluded = excludedNames
             .Where(name => string.IsNullOrWhiteSpace(name) || (toolsetCatalog.Find(name) == null && toolsetCatalog.ToolsetOf(name) == null))
             .ToList();
@@ -257,7 +286,8 @@ public sealed class ToolsetSelection
             var problems = new List<string>();
             if (unknownToolsets.Count > 0)
             {
-                problems.Add($"{List(unknownToolsets)} {(unknownToolsets.Count == 1 ? "is not a toolset" : "are not toolsets")}");
+                var kind = toolsetCatalog.Presets.Count == 0 ? "" : " or preset";
+                problems.Add($"{List(unknownToolsets)} {(unknownToolsets.Count == 1 ? $"is not a toolset{kind}" : $"are not toolsets{kind}s")}");
             }
 
             if (unknownExcluded.Count > 0)
@@ -267,17 +297,20 @@ public sealed class ToolsetSelection
 
             throw new ArgumentException(
                 $"{string.Join("; ", problems)} of this catalog. The toolsets are " +
-                $"{string.Join(", ", toolsetCatalog.Toolsets.Select(t => t.Name).Order(StringComparer.Ordinal))}.",
+                $"{string.Join(", ", toolsetCatalog.Toolsets.Select(t => t.Name).Order(StringComparer.Ordinal))}" +
+                (toolsetCatalog.Presets.Count == 0 ? "." : $"; the presets are {string.Join(", ", toolsetCatalog.Presets.Select(p => p.Name))}."),
                 unknownToolsets.Count > 0 ? nameof(toolsets) : nameof(excludedTools));
         }
 
-        var enabled = (named ?? toolsetCatalog.Toolsets.Where(t => t.OnByDefault).Select(t => t.Name))
-            .Select(name => toolsetCatalog.Find(name)!.Name)
-            .Append(toolsetCatalog.AlwaysOn)
-            .ToList();
+        var whole = (named ?? toolsetCatalog.Toolsets.Where(t => t.OnByDefault).Select(t => t.Name))
+            .Where(name => toolsetCatalog.Find(name) != null)
+            .Select(name => toolsetCatalog.Find(name)!.Name);
+        var presets = (named ?? []).Select(toolsetCatalog.FindPreset).OfType<ToolPreset>();
+        var choice = ToolsetChoice.Compose(toolsetCatalog, whole, presets, removed: []);
         var warnings = new List<string>();
         var (excluded, _) = ReadExcludedTools(excludedNames, toolsetCatalog, warnings, ForName);
-        var selection = new ToolsetSelection(toolsetCatalog, enabled, OptionsSource, excluded, readOnly, warnings);
+        var selection = new ToolsetSelection(toolsetCatalog, choice.Enabled.Append(toolsetCatalog.AlwaysOn), OptionsSource, excluded,
+            readOnly, warnings, choice: choice);
         warnings.AddRange(selection.MovedWarnings(ForName));
         return selection;
     }
@@ -346,7 +379,8 @@ public sealed class ToolsetSelection
 
     /// <summary>
     /// True when the toolsets in force serve the tool, whatever HELMSMAN_EXCLUDE_TOOLS and HELMSMAN_READ_ONLY say: its toolset is on,
-    /// and so is the toolset it moved out of, if it moved (roadmap M6.1). A tool that no toolset names is served.
+    /// and so is the toolset it moved out of, if it moved (roadmap M6.1), and no preset leaves it out. A tool that no toolset
+    /// names is served.
     /// </summary>
     private bool ServedByToolsets(string toolName)
     {
@@ -355,7 +389,7 @@ public sealed class ToolsetSelection
             return true;
         }
 
-        return _enabled.Contains(toolset.Name) && (Catalog.MoveOf(toolName) is not { } move || _enabled.Contains(move.FormerToolset));
+        return _enabled.Contains(toolset.Name) && !_leftOut.Contains(toolName) && (Catalog.MoveOf(toolName) is not { } move || _enabled.Contains(move.FormerToolset));
     }
 
     /// <summary>
@@ -410,18 +444,20 @@ public sealed class ToolsetSelection
     private static string Describe(MovedTool move) =>
         move.Replacement is { } replacement ? $"{move.Tool} (use {replacement})" : move.Tool;
 
-    private static (IEnumerable<string> Enabled, string Source) ReadToolsets(string? value, ToolsetCatalog catalog, List<string> warnings)
+    private static (ToolsetChoice Choice, string Source) ReadToolsets(string? value, ToolsetCatalog catalog, List<string> warnings)
     {
         var defaults = catalog.Toolsets.Where(t => t.OnByDefault).Select(t => t.Name).ToList();
         var entries = Split(value);
         if (entries.Count == 0)
         {
-            return (defaults, DefaultKeyword);
+            return (ToolsetChoice.Whole(defaults), DefaultKeyword);
         }
 
         var named = new List<string>();
         var added = new List<string>();
         var removed = new List<string>();
+        var namedPresets = new List<ToolPreset>();
+        var addedPresets = new List<ToolPreset>();
         var unknown = new List<string>();
         foreach (var entry in entries)
         {
@@ -432,6 +468,24 @@ public sealed class ToolsetSelection
                 AllKeyword => catalog.Toolsets.Select(t => t.Name).ToList(),
                 _ => catalog.Find(name) is { } toolset ? [toolset.Name] : null
             };
+
+            if (toolsets == null && catalog.FindPreset(name) is { } preset)
+            {
+                if (entry.StartsWith('-'))
+                {
+                    // A preset is a base to start from: removing one cannot say which of its tools the user meant to turn
+                    // off, so it fails closed below like an unknown -name
+                    warnings.Add($"{ToolsetsVariable}: '{entry}' cannot remove the '{preset.Name}' preset, which is a base to " +
+                                 $"start from, not a toolset; {ExcludeToolsVariable} leaves out single tools.");
+                    unknown.Add(entry);
+                }
+                else
+                {
+                    (entry.StartsWith('+') ? addedPresets : namedPresets).Add(preset);
+                }
+
+                continue;
+            }
 
             if (toolsets == null && catalog.IsRetired(name))
             {
@@ -451,9 +505,11 @@ public sealed class ToolsetSelection
 
             if (toolsets == null)
             {
-                warnings.Add($"{ToolsetsVariable}: '{entry}' is not a toolset and is ignored. The toolsets are " +
-                             $"{string.Join(", ", catalog.Toolsets.Select(t => t.Name).Order(StringComparer.Ordinal))}, " +
-                             $"and '{DefaultKeyword}' and '{AllKeyword}'.");
+                warnings.Add(catalog.Presets.Count == 0
+                    ? $"{ToolsetsVariable}: '{entry}' is not a toolset and is ignored. The toolsets are {ToolsetNames(catalog)}, " +
+                      $"and '{DefaultKeyword}' and '{AllKeyword}'."
+                    : $"{ToolsetsVariable}: '{entry}' is not a toolset or preset and is ignored. The toolsets are {ToolsetNames(catalog)}, " +
+                      $"the presets {string.Join(", ", catalog.Presets.Select(p => p.Name))}, and '{DefaultKeyword}' and '{AllKeyword}'.");
                 unknown.Add(entry);
                 continue;
             }
@@ -468,27 +524,70 @@ public sealed class ToolsetSelection
         }
 
         // Fail closed: the variable is set to restrict the server, so ignoring an entry must never serve more than the
-        // user asked for. An unknown -name was meant to remove a toolset, and an unknown plain name, with no valid one
-        // beside it, was meant to replace the default, which the server would otherwise start from. An unknown +name
-        // only asked for more, so ignoring it is safe.
-        var unreadable = unknown.Where(e => e.StartsWith('-') || (!e.StartsWith('+') && named.Count == 0)).ToList();
+        // user asked for. An unknown -name was meant to remove a toolset (and a -preset cannot say what to remove), and an
+        // unknown plain name, with no valid toolset or preset beside it, was meant to replace the default, which the server
+        // would otherwise start from. An unknown +name only asked for more, so ignoring it is safe.
+        var hasBase = named.Count > 0 || namedPresets.Count > 0;
+        var unreadable = unknown.Where(e => e.StartsWith('-') || (!e.StartsWith('+') && !hasBase)).ToList();
         if (unreadable.Count > 0)
         {
             warnings.Add($"{ToolsetsVariable}: ignoring {string.Join(", ", unreadable.Select(e => $"'{e}'"))} could serve tools " +
                          $"the user meant to turn off, so only the '{catalog.AlwaysOn}' toolset is on, to be safe. Correct the " +
                          "value to serve more tools.");
-            return ([catalog.AlwaysOn], ToolsetsVariable);
+            return (ToolsetChoice.AlwaysOnOnly(catalog), ToolsetsVariable);
         }
 
-        if (named.Count == 0 && added.Count == 0 && removed.Count == 0)
+        if (!hasBase && added.Count == 0 && removed.Count == 0 && addedPresets.Count == 0)
         {
             warnings.Add($"{ToolsetsVariable} names no toolset, so the default toolsets are on.");
-            return (defaults, DefaultKeyword);
+            return (ToolsetChoice.Whole(defaults), DefaultKeyword);
         }
 
-        // Plain names replace the default; +name and -name change what the plain names (or else the default) give
-        var start = named.Count == 0 ? defaults : named;
-        return (start.Concat(added).Except(removed, StringComparer.OrdinalIgnoreCase).ToList(), ToolsetsVariable);
+        // Plain names and presets replace the default; +name and -name change what they (or else the default) give, and a
+        // toolset named or added beside a preset is served whole
+        var start = hasBase ? named : defaults;
+        return (ToolsetChoice.Compose(catalog, start.Concat(added), namedPresets.Concat(addedPresets), removed), ToolsetsVariable);
+    }
+
+    private static string ToolsetNames(ToolsetCatalog catalog) =>
+        string.Join(", ", catalog.Toolsets.Select(t => t.Name).Order(StringComparer.Ordinal));
+
+    /// <summary>True when the name is a keyword of <see cref="ToolsetsVariable"/> (default or all, any case).</summary>
+    internal static bool IsKeyword(string name) =>
+        string.Equals(name, DefaultKeyword, StringComparison.OrdinalIgnoreCase) || string.Equals(name, AllKeyword, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// What the toolset names and presets choose, before the always-on toolset, the excluded tools and read-only mode: the
+    /// toolsets in force, the presets, and the tools of those toolsets that the presets leave out.
+    /// </summary>
+    private sealed record ToolsetChoice(IReadOnlyList<string> Enabled, IReadOnlyList<string> Presets, IReadOnlyList<string> LeftOut)
+    {
+        public static ToolsetChoice Whole(IReadOnlyList<string> toolsets) => new(toolsets, [], []);
+
+        public static ToolsetChoice AlwaysOnOnly(ToolsetCatalog catalog) => Whole([catalog.AlwaysOn]);
+
+        /// <summary>
+        /// The toolsets <paramref name="whole"/> names, served whole, and the tools of <paramref name="presets"/>: their
+        /// toolsets are on, with the other tools of each left out unless it is whole or the always-on toolset. A toolset
+        /// <paramref name="removed"/> names is off, with every tool a preset gave of it.
+        /// </summary>
+        public static ToolsetChoice Compose(ToolsetCatalog catalog, IEnumerable<string> whole, IEnumerable<ToolPreset> presets,
+            IEnumerable<string> removed)
+        {
+            var chosen = presets.DistinctBy(p => p.Name).ToList();
+            var granted = new HashSet<string>(chosen.SelectMany(p => p.Tools), StringComparer.OrdinalIgnoreCase);
+            var wholeToolsets = new HashSet<string>(whole, StringComparer.OrdinalIgnoreCase) { catalog.AlwaysOn };
+            var enabled = new HashSet<string>(
+                wholeToolsets.Concat(granted.Select(tool => catalog.ToolsetOf(tool)!.Name)).Except(removed, StringComparer.OrdinalIgnoreCase),
+                StringComparer.OrdinalIgnoreCase);
+            var leftOut = catalog.Toolsets
+                .Where(toolset => enabled.Contains(toolset.Name) && !wholeToolsets.Contains(toolset.Name))
+                .SelectMany(toolset => toolset.Tools)
+                .Where(tool => !granted.Contains(tool))
+                .ToList();
+            return new ToolsetChoice(
+                catalog.Toolsets.Select(t => t.Name).Where(enabled.Contains).ToList(), chosen.Select(p => p.Name).ToList(), leftOut);
+        }
     }
 
     /// <summary>

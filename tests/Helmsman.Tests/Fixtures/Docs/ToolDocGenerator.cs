@@ -170,6 +170,16 @@ public static partial class ToolDocGenerator
         lines.Add(
             $"The default surface (the toolsets that are on) is {RoundedTokens(SurfaceTokens(tools, catalog.Toolsets.Where(t => t.OnByDefault)))} " +
             $"tokens, and every tool together {RoundedTokens(SurfaceTokens(tools, catalog.Toolsets))}.");
+        foreach (var preset in catalog.Presets)
+        {
+            var served = catalog.Find(catalog.AlwaysOn)!.Tools.Concat(preset.Tools).ToList();
+            lines.Add("");
+            lines.Add(
+                $"The `{preset.Name}` preset (`{ToolsetSelection.ToolsetsVariable}={preset.Name}`) is {RoundedTokens(SurfaceTokens(tools, served))} " +
+                $"tokens. {Cell(preset.Description)} It serves the `{catalog.AlwaysOn}` toolset and " +
+                $"{string.Join(", ", preset.Tools.Select(tool => $"[{tool}](#{tool})"))}.");
+        }
+
         return string.Join('\n', lines);
     }
 
@@ -178,8 +188,12 @@ public static partial class ToolDocGenerator
     /// measure a whole list (one JSON array, as the SDK writes it), so the totals beside the Tokens column are generated too.
     /// </summary>
     private static int SurfaceTokens(JsonArray tools, IEnumerable<Toolset> toolsets) =>
+        SurfaceTokens(tools, toolsets.SelectMany(t => t.Tools));
+
+    /// <summary>The estimated tokens of a tools/list that serves <paramref name="names"/>, measured the same way.</summary>
+    private static int SurfaceTokens(JsonArray tools, IEnumerable<string> names) =>
         ToolSurface.EstimatedTokens(ToolSurface.WireBytes(new JsonArray(
-            toolsets.SelectMany(t => t.Tools).Select(name => ToolSurface.Tool(tools, name).DeepClone()).ToArray())));
+            names.Select(name => ToolSurface.Tool(tools, name).DeepClone()).ToArray())));
 
     /// <summary>A token estimate for the docs, to the nearest 100: "about 13,700", and at least "about 100".</summary>
     public static string RoundedTokens(int tokens) =>

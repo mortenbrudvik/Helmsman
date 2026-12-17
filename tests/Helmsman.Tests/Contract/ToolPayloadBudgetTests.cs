@@ -199,6 +199,29 @@ public class ToolPayloadBudgetTests
     public const int DefaultToolListTokenBudget = 57_247;
 
     /// <summary>
+    /// The token budget of the tools/list a server started with HELMSMAN_TOOLSETS=lean serves: the small surface for agents
+    /// that should finish desktop tasks fast, which re-read the tool list on every round. A ratchet like
+    /// <see cref="DefaultToolListTokenBudget"/>, at the measured size: 19,833 tokens (79,332 bytes, 16 tools; December
+    /// 2026). Keep the preset under about 20,000 tokens: a tool that would push it over must be worth more to every lean
+    /// session than what it costs each round.
+    /// </summary>
+    public const int LeanToolListTokenBudget = 19_833;
+
+    /// <summary>
+    /// The tools of the lean preset with the always-on server toolset, pinned: a tool joins or leaves it as a decision, with
+    /// the docs (docs/TOOLS.md, Toolsets) and <see cref="LeanToolListTokenBudget"/> in the same change.
+    /// </summary>
+    private static readonly string[] LeanTools =
+    [
+        "get_server_info", "get_control_status", "resume_input", "release_all_input",
+        "capture_window",
+        "get_desktop_state", "find_ui_elements", "read_element_text", "wait_for_element",
+        "mouse_click", "type_text", "press_keys", "element_action", "file_dialog",
+        "launch_application",
+        "run_steps",
+    ];
+
+    /// <summary>
     /// The most tokens one tool object (name, title, description, input schema, annotations) may cost in tools/list (roadmap
     /// M6.1). Not a ratchet but a cap: a tool that needs more is doing too much, or repeats what another tool or the server
     /// instructions say. It sits about 100 tokens above the largest tool, so an error code or a sentence still fits: the
@@ -309,6 +332,32 @@ public class ToolPayloadBudgetTests
         var expected = Toolsets.Server.Toolsets.Where(t => t.OnByDefault).SelectMany(t => t.Tools);
 
         served.Should().BeEquivalentTo(expected);
+    }
+
+    [Fact]
+    public async Task LeanToolList_IsThePinnedTools()
+    {
+        // Act - the tools of a server started with HELMSMAN_TOOLSETS=lean
+        var served = (await ToolSurface.ListLeanToolsAsync()).Select(t => (string)t!["name"]!).ToList();
+
+        // Assert
+        served.Should().BeEquivalentTo(LeanTools);
+        Toolsets.Server.FindPreset(Toolsets.LeanPreset)!.Tools.Should().BeEquivalentTo(
+            LeanTools.Except(Toolsets.Server.Find(Toolsets.ServerToolset)!.Tools), "the always-on toolset comes with any preset");
+    }
+
+    [Fact]
+    public async Task LeanToolList_StaysWithinItsBudget()
+    {
+        // Act
+        var tools = await ToolSurface.ListLeanToolsAsync();
+        var bytes = ToolSurface.WireBytes(tools);
+        var tokens = ToolSurface.EstimatedTokens(bytes);
+
+        // Assert
+        tokens.Should().BeLessThanOrEqualTo(LeanToolListTokenBudget,
+            "the lean tools/list is about {0} tokens ({1} bytes, {2} tools; budget {3}); if it grew on purpose, raise the budget, " +
+            "and keep the preset under about 20,000 tokens", tokens, bytes, tools.Count, LeanToolListTokenBudget);
     }
 
     [Fact]

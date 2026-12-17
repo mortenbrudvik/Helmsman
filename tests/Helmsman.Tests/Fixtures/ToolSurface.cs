@@ -40,11 +40,17 @@ public static class ToolSurface
 
     private static readonly Lazy<Task<JsonArray>> LazyDefaultTools = new(() => ListToolsFromServerAsync(revision: null, DefaultSelection));
 
+    private static readonly Lazy<Task<JsonArray>> LazyLeanTools = new(() => ListToolsFromServerAsync(revision: null, LeanSelection));
+
     /// <summary>
     /// The toolsets a server started without HELMSMAN_TOOLSETS, HELMSMAN_EXCLUDE_TOOLS and HELMSMAN_READ_ONLY serves: the default surface
     /// that every user pays for unless they change it (roadmap M6.1).
     /// </summary>
     public static ToolsetSelection DefaultSelection => ToolsetSelection.FromEnvironment(_ => null, Toolsets.Server);
+
+    /// <summary>The tools a server started with HELMSMAN_TOOLSETS=lean serves: the small surface for fast agents.</summary>
+    public static ToolsetSelection LeanSelection => ToolsetSelection.FromEnvironment(
+        name => name == ToolsetSelection.ToolsetsVariable ? Toolsets.LeanPreset : null, Toolsets.Server);
 
     public static string SnapshotPath => RepositoryFiles.PathOf(SnapshotRelativePath);
 
@@ -59,6 +65,12 @@ public static class ToolSurface
     /// name. Listed once per test run; each call returns a copy the caller may change.
     /// </summary>
     public static async Task<JsonArray> ListDefaultToolsAsync() => (JsonArray)(await LazyDefaultTools.Value).DeepClone();
+
+    /// <summary>
+    /// The tools of a server started with HELMSMAN_TOOLSETS=lean (<see cref="LeanSelection"/>), as raw JSON objects sorted by
+    /// name. Listed once per test run; each call returns a copy the caller may change.
+    /// </summary>
+    public static async Task<JsonArray> ListLeanToolsAsync() => (JsonArray)(await LazyLeanTools.Value).DeepClone();
 
     /// <summary>The UTF-8 bytes of a tools/list node as the SDK writes it on the wire.</summary>
     public static int WireBytes(JsonNode node) =>

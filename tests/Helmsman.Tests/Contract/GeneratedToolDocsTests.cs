@@ -207,6 +207,21 @@ public partial class GeneratedToolDocsTests
     }
 
     [Fact]
+    public async Task ToolsetsRegion_StatesTheLeanPresetsToolsAndSize_AsItsBudgetMeasuresIt()
+    {
+        // Arrange - what LeanToolList_StaysWithinItsBudget measures
+        var tools = await ToolSurface.ListToolsAsync();
+        var leanTokens = ToolSurface.EstimatedTokens(ToolSurface.WireBytes(await ToolSurface.ListLeanToolsAsync()));
+
+        // Act
+        var region = ToolDocGenerator.Generate(ToolDocGenerator.ToolsReference, "toolsets", string.Empty, tools);
+
+        // Assert
+        region.Should().Contain($"The `lean` preset (`HELMSMAN_TOOLSETS=lean`) is {ToolDocGenerator.RoundedTokens(leanTokens)} tokens")
+            .And.Contain("[element_action](#element_action)");
+    }
+
+    [Fact]
     public void ToolsDoc_HasOneSectionPerTool_UnderItsCategory_InCatalogOrder()
     {
         // The '### tool' sections hold the examples and the params:tool region; a tool documented twice drifts apart
