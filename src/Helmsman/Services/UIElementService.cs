@@ -505,7 +505,10 @@ public class UIElementService : IUIElementService
                 Truncated: truncationReason != null,
                 TruncationReason: truncationReason,
                 FrameworkId: windowFramework,
-                OwnedWindows: walk.OwnedWindowHandles);
+                OwnedWindows: walk.OwnedWindowHandles)
+            {
+                CutAtDepth = walk.CutAtDepth
+            };
         }
         catch (UiaElementUnavailableException ex)
         {
@@ -635,6 +638,7 @@ public class UIElementService : IUIElementService
         private volatile bool _timedOut;
         private volatile bool _capReached;
         private volatile bool _leftUnread;
+        private volatile bool _cutAtDepth;
 
         /// <summary>
         /// Elements, or lists of children, that could not be read, and the elements and pages of another process left out
@@ -689,6 +693,12 @@ public class UIElementService : IUIElementService
 
         /// <summary>The walk stopped early because the timeout passed.</summary>
         public bool TimedOut => _timedOut;
+
+        /// <summary>
+        /// A comparison read only: the walk met an element at its last level that visibleOnly did not leave out, whose children
+        /// it does not read. Whether it has any is not asked (a call per element); a leaf counts too.
+        /// </summary>
+        public bool CutAtDepth => _cutAtDepth;
 
         /// <summary>The walk stopped at maxElements with elements left unread (or, when that could not be told, perhaps).</summary>
         public bool StoppedAtMaxElements => _capReached && _leftUnread;
@@ -1101,6 +1111,12 @@ public class UIElementService : IUIElementService
                     return;
                 }
 
+                if (level >= maxDepth && filter?.ForComparison == true)
+                {
+                    // Listed or not, it may hold elements below the last level, which are never read
+                    _cutAtDepth = true;
+                }
+
                 included = PassesFilters(candidate, properties, out textOnly);
             }
             catch (Exception)
@@ -1122,7 +1138,7 @@ public class UIElementService : IUIElementService
             var node = new WalkNode(properties, included, elementRef, indexPath)
             {
                 Row = rowBelow,
-                Stamp = filter?.ForComparison == true && included ? StampOf(candidate, textOnly) : null
+                Stamp = filter?.ForComparison == true && included ? StampOf(candidate, properties, textOnly) : null
             };
             var hosted = level < maxDepth ? PagesHostedBy(candidate, properties, runtimeId) : null;
             lock (_gate)
@@ -1295,19 +1311,27 @@ public class UIElementService : IUIElementService
         /// no states) the stamp says its states were not read, unless the element has no pattern with a state or a value: a
         /// text that is not interactable has none, and neither has an element whose patterns were read and hold none.
         /// </summary>
-        private static ElementStamp StampOf(Candidate candidate, bool textOnly)
+        private static ElementStamp StampOf(Candidate candidate, UiaNodeProperties properties, bool textOnly)
         {
             // A document or an edit whose content only the Text pattern shows: that text is never read
             var textUnread = candidate.Cached is { Properties.ControlType: "Document" or "Edit" } element &&
                              (element.Patterns & (UiaPatterns.Text | UiaPatterns.Value)) == UiaPatterns.Text;
-            if (candidate.Cached?.Stamp is { } stamp)
-            {
-                return stamp with { TextOnly = textOnly, TextUnread = textUnread };
-            }
-
             var stateless = textOnly || (candidate.Cached is { } cached && (cached.Patterns & StatePatterns) == 0);
-            return new ElementStamp(TextOnly: textOnly, StatesRead: stateless) { TextUnread = textUnread };
+            return (candidate.Cached?.Stamp ?? new ElementStamp(StatesRead: stateless)) with
+            {
+                TextOnly = textOnly,
+                TextUnread = textUnread,
+                NameHash = CutHash(properties.Name),
+                AutomationIdHash = CutHash(properties.AutomationId)
+            };
         }
+
+        /// <summary>
+        /// A hash of a name or automation id longer than its line shows (<see cref="ElementStamp.LineTextLength"/>), so a change
+        /// past the cut can be seen; null for one the line shows whole. From the properties already read: no call.
+        /// </summary>
+        private static int? CutHash(string? text) =>
+            text is { Length: > ElementStamp.LineTextLength } ? StringComparer.Ordinal.GetHashCode(text) : null;
 
         /// <summary>
         /// Whether the element can take focus or supports an action pattern: from the properties fetched with its level,

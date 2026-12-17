@@ -418,6 +418,67 @@ public class UIElementServiceTests
         byName["Off"].Stamp!.TextOnly.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    [InlineData(4, false)]
+    public async Task GetUIElements_ForComparison_SaysWhenItMetAnElementAtItsLastLevel(int maxDepth, bool cut)
+    {
+        // Arrange - the toolbar window's deepest elements are at level 3
+        BuildToolbarWindow();
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle, maxDepth,
+            new UIElementFilter(InteractableOnly: true, VisibleOnly: true) { ForComparison = true });
+        var plain = await CreateSut().GetUIElementsAsync(Handle, maxDepth, new UIElementFilter(InteractableOnly: true, VisibleOnly: true));
+
+        // Assert - leaves are not told from containers: that would cost a call per element
+        result.CutAtDepth.Should().Be(cut);
+        plain.CutAtDepth.Should().BeFalse("only a comparison read says it");
+    }
+
+    [Fact]
+    public async Task GetUIElements_ForComparison_AnOffscreenElementAtTheLastLevel_DoesNotCutTheRead()
+    {
+        // Arrange - visibleOnly leaves out an offscreen element and all inside it, which is offscreen too
+        Window(
+            Node("Pane", "Host").With(
+                new FakeUiaNode("Button", "Hidden") { IsOffscreen = true, ActionPatterns = ["Invoke"] }),
+            Node("Edit", "Name"));
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle, 2,
+            new UIElementFilter(InteractableOnly: true, VisibleOnly: true) { ForComparison = true });
+
+        // Assert
+        result.DepthReached.Should().Be(2);
+        result.CutAtDepth.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GetUIElements_ForComparison_StampsAHashOfAWholeNameOrAutomationIdThatTheLineCuts()
+    {
+        // Arrange
+        var longName = new string('n', Helmsman.Tools.UIElementTextFormat.MaxNameLength) + " tail";
+        var longId = new string('i', Helmsman.Tools.UIElementTextFormat.MaxNameLength) + "_tail";
+        Window(
+            new FakeUiaNode("Button", longName) { ActionPatterns = ["Invoke"] },
+            new FakeUiaNode("Button", "Short") { AutomationId = longId, ActionPatterns = ["Invoke"] },
+            new FakeUiaNode("Text", longName + " text"));
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle,
+            filter: new UIElementFilter(InteractableOnly: true) { ForComparison = true });
+
+        // Assert
+        var stamps = result.Elements!.Select(e => e.Stamp!).ToList();
+        stamps[0].NameHash.Should().Be(StringComparer.Ordinal.GetHashCode(longName));
+        stamps[0].AutomationIdHash.Should().BeNull();
+        stamps[1].NameHash.Should().BeNull("a name the line shows whole needs no hash");
+        stamps[1].AutomationIdHash.Should().Be(StringComparer.Ordinal.GetHashCode(longId));
+        stamps[2].NameHash.Should().Be(StringComparer.Ordinal.GetHashCode(longName + " text"), "a text's line is its name");
+    }
+
     [Fact]
     public async Task GetUIElements_ForComparison_MarksADocumentOrEditWhoseTextOnlyTheTextPatternShows()
     {

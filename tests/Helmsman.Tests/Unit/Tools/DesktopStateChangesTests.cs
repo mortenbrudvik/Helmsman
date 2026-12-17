@@ -895,6 +895,198 @@ public class DesktopStateChangesTests
         Assert.Null(DesktopStateChanges.Unusable(State(Form)));
     }
 
+    [Fact]
+    public void Compare_AnElementActedOnThatNeitherReadHolds_NothingDiffers_IsUnknownNotUnchanged()
+    {
+        // element_action on an element deeper than the read goes: a change to it cannot be seen
+        var changes = DesktopStateChanges.Compare(Read(Form), Read(Form), beforeWindowGone: false, actedOn: "w1e9");
+
+        Assert.Null(changes.Changed);
+        Assert.Equal(ActedOnUnseen, changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_AnElementActedOnThatOneReadHolds_IsAddedOrRemoved()
+    {
+        const string withoutCheckBox = "w1e1 Window 'Form' @0,0 800x600\n  w1e2 Edit 'Name' aid=name @10,10 200x20\n" +
+                                       "  w1e3 Button 'Save' aid=save @10,40 80x24 [disabled]";
+
+        var removed = DesktopStateChanges.Compare(Read(Form), Read(withoutCheckBox), beforeWindowGone: false, actedOn: "w1e4");
+        var added = DesktopStateChanges.Compare(Read(withoutCheckBox), Read(Form), beforeWindowGone: false, actedOn: "w1e4");
+
+        Assert.True(removed.Changed);
+        Assert.True(added.Changed);
+    }
+
+    /// <summary>The warning when the element acted on is in neither read.</summary>
+    private const string ActedOnUnseen =
+        "changed is null: nothing differs, but the element acted on is not among the elements read (it may lie deeper than " +
+        "the read goes), so a change to it cannot be seen.";
+
+    [Fact]
+    public void Compare_TheFocusInTheWindowOnAnElementThatNeitherReadHolds_NothingDiffers_IsUnknownNotUnchanged()
+    {
+        // The focused element's states (a toggle, a selection) are compared only on its line
+        var deep = Focus("w1e9", "CheckBox", "Deep", null);
+        var noRef = Focus("w1e2", "Edit", "Name", "name") with { Ref = null };
+
+        var deeper = DesktopStateChanges.Compare(Read(Form) with { Focus = deep }, Read(Form) with { Focus = deep },
+            beforeWindowGone: false);
+        var unnamed = DesktopStateChanges.Compare(Read(Form) with { Focus = noRef }, Read(Form) with { Focus = noRef },
+            beforeWindowGone: false);
+
+        Assert.Null(deeper.Changed);
+        Assert.Equal(FocusOutsideUnseen, deeper.Warning);
+        Assert.Null(unnamed.Changed);
+        Assert.Equal(FocusOutsideUnseen, unnamed.Warning);
+    }
+
+    [Fact]
+    public void Compare_TheFocusInAnotherWindow_OnAnElementThatNeitherReadHolds_NothingDiffers_IsUnchanged()
+    {
+        var elsewhere = Focus("w2e1", "Edit", "Search", null) with { WindowHandle = 0x999 };
+
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = elsewhere }, Read(Form) with { Focus = elsewhere },
+            beforeWindowGone: false);
+
+        Assert.False(changes.Changed);
+        Assert.Null(changes.Warning);
+    }
+
+    /// <summary>The warning when the focused element is in the window but in neither read.</summary>
+    private const string FocusOutsideUnseen =
+        "changed is null: nothing differs, but the focused element is not among the elements read (it may lie deeper than " +
+        "the read goes), so a change to it cannot be seen.";
+
+    [Fact]
+    public void Compare_AReadCutAtTheDepthLimit_NothingDiffers_IsUnknownNotUnchanged()
+    {
+        var cut = Read(Form) with { Elements = Read(Form).Elements! with { DepthLimit = 10 } };
+
+        var after = DesktopStateChanges.Compare(Read(Form), cut, beforeWindowGone: false);
+        var before = DesktopStateChanges.Compare(cut, Read(Form), beforeWindowGone: false);
+
+        Assert.Null(after.Changed);
+        Assert.Equal("changed is null: nothing differs, but the read stops at 10 levels below the window, so a change to an element " +
+                     "deeper than that cannot be seen.", after.Warning);
+        Assert.Null(before.Changed);
+        Assert.Equal(after.Warning, before.Warning);
+    }
+
+    [Fact]
+    public void Compare_AReadCutAtTheDepthLimit_StillReportsWhatDiffers()
+    {
+        var cut = Read(Form) with { Elements = Read(Form).Elements! with { DepthLimit = 10 } };
+        var renamed = Form.Replace("'Remember'", "'Remember me'", StringComparison.Ordinal);
+        var after = Read(renamed) with { Elements = Read(renamed).Elements! with { DepthLimit = 10 } };
+
+        var changes = DesktopStateChanges.Compare(cut, after, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Null(changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_LongNamesThatDifferOnlyPastTheCut_UpdateTheLine()
+    {
+        // The line shows the first 100 characters of a name: a hash of the whole name tells a change past them
+        var before = Stamped(Form, new(), new() { NameHash = 1 }, new(), new() { AutomationIdHash = 5 });
+        var after = Stamped(Form, new(), new() { NameHash = 2 }, new(), new() { AutomationIdHash = 6 });
+        var same = Stamped(Form, new(), new() { NameHash = 1 }, new(), new() { AutomationIdHash = 5 });
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+        var unchanged = DesktopStateChanges.Compare(before, same, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("w1e2 Edit 'Name' aid=name (name changed)\nw1e4 CheckBox 'Remember' (automation id changed)", changes.Updated);
+        Assert.False(unchanged.Changed);
+    }
+
+    [Fact]
+    public void Compare_BothReadsWithoutElementLines_IsUnknownNotUnchanged()
+    {
+        var empty = State(Form) with { Elements = new DesktopElements(null, 0, false, null, ElementSearchScope.Window) { Stamps = [] } };
+
+        var changes = DesktopStateChanges.Compare(empty, empty, beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Equal("changed is null: nothing differs, but the window exposes no elements, so a change in it cannot be seen.",
+            changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_AReadWithNoFocusAndNoFocusError_LeavesTheFocusUnknown()
+    {
+        var unread = Read(Form) with { Focus = null, Errors = null };
+
+        var after = DesktopStateChanges.Compare(Read(Form), unread, beforeWindowGone: false);
+        var before = DesktopStateChanges.Compare(unread, Read(Form), beforeWindowGone: false);
+
+        Assert.Null(after.Changed);
+        Assert.Equal(FocusUnseen, after.Warning);
+        Assert.Null(before.Changed);
+        Assert.Equal(FocusUnseen, before.Warning);
+    }
+
+    [Fact]
+    public void Compare_AFocusWithoutRefNameOrAutomationId_IsNotTakenForTheSameElement_TheFocusIsUnknown()
+    {
+        var before = Focus("w1e2", "Edit", "", null) with { Ref = null };
+        var after = Focus("w1e2", "Edit", "", null) with { Ref = null };
+
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = before }, Read(Form) with { Focus = after },
+            beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Null(changes.Focus);
+        Assert.Equal(FocusUnseen, changes.Warning);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void Compare_AFocusWithAValueBefore_ThenNothingHasTheFocus_NothingDiffers_IsUnknownNotUnchanged(bool unread, bool outside)
+    {
+        // A value read before only, or one that could not be read, is no comparison, in this window or another
+        var focus = (unread ? Focus("w1e2", "Edit", "Name", "name") with { ValueUnread = true }
+            : Focus("w1e2", "Edit", "Name", "name") with { ValueStamp = 3 }) with { WindowHandle = outside ? 0x999 : Window };
+
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = focus }, WithoutFocus(Read(Form), "ElementNotFound"),
+            beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Equal(StatesUnseen, changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_APopupsReadThatFailed_NothingDiffers_IsUnknownNotNoPopups()
+    {
+        var popup = new ActivePopup(null, 0x2B0C, PopupKind.Menu, "Context", "#32768", 4242, "notepad", Window, null);
+        var failed = Read(Form) with
+        {
+            Popups = null,
+            Errors =
+            [
+                new DesktopStateError("focus", "ElementNotFound", "No element has keyboard focus."),
+                new DesktopStateError("popups", "OperationTimedOut", "Not read within the call's deadline.")
+            ]
+        };
+
+        var sameFailure = DesktopStateChanges.Compare(failed, failed, beforeWindowGone: false);
+        var thenFailed = DesktopStateChanges.Compare(Read(Form) with { Popups = [popup] }, failed, beforeWindowGone: false);
+        var failedFirst = DesktopStateChanges.Compare(failed, Read(Form) with { Popups = [popup] }, beforeWindowGone: false);
+
+        foreach (var changes in new[] { sameFailure, thenFailed, failedFirst })
+        {
+            Assert.Null(changes.Changed);
+            Assert.Null(changes.PopupsOpened);
+            Assert.Null(changes.PopupsClosed);
+            Assert.Equal("changed is null: nothing differs, but the popups could not be read, so a popup opened or closed " +
+                         "cannot be seen.", changes.Warning);
+        }
+    }
+
     private static DesktopFocus Focus(string elementRef, string type, string name, string? automationId, bool password = false) =>
         new(elementRef, type, name, automationId, null, Window, "notepad", password ? true : null);
 
@@ -910,7 +1102,9 @@ public class DesktopStateChangesTests
         return state with { Elements = state.Elements! with { Stamps = stamps } };
     }
 
+    /// <summary>A read of <paramref name="text"/> in which nothing has the focus: its focus read found no focused element.</summary>
     internal static DesktopState State(string text) =>
         new(true, Window, Notepad.Title, Notepad, SessionLockState.Unlocked, null, null, new DesktopInputState(false), null, null,
-            null, new DesktopElements(text, text.Split('\n').Length, false, null, ElementSearchScope.Window), null, null, 9);
+            null, new DesktopElements(text, text.Split('\n').Length, false, null, ElementSearchScope.Window), null,
+            [new DesktopStateError("focus", "ElementNotFound", "No element has keyboard focus.")], 9);
 }

@@ -67,14 +67,17 @@ public class ActionObserveChangesToolTests
 
     private DialogTools CreateDialogSut() => new(_dialogs.Object, Mock.Of<IFileDialogService>(), Permissive.HostConfirmation, _windows.Object, _desktopState.Object);
 
-    /// <summary>A comparison read of <paramref name="window"/>: every element line with a stamp whose states were read.</summary>
+    /// <summary>
+    /// A comparison read of <paramref name="window"/>: every element line with a stamp whose states were read, and nothing
+    /// focused (its focus read found no focused element).
+    /// </summary>
     private static DesktopState State(nint window, string text, DesktopWindow? foreground = null) =>
         new(true, window, "notes.txt - Notepad", foreground ?? NotepadInFront, SessionLockState.Unlocked, null, null,
             new DesktopInputState(false), null, null, null,
             new DesktopElements(text, text.Split('\n').Length, false, null, ElementSearchScope.Window)
             {
                 Stamps = text.Split('\n').Select(_ => (ElementStamp?)new ElementStamp()).ToList()
-            }, null, null, 9);
+            }, null, [new DesktopStateError("focus", "ElementNotFound", "No element has keyboard focus.")], 9);
 
     [Fact]
     public async Task MouseClick_ReadsBeforeAndAfter_AndReturnsOnlyWhatChanged()

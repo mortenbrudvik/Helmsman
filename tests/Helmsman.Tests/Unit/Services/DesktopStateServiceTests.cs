@@ -214,6 +214,37 @@ public class DesktopStateServiceTests
     }
 
     [Theory]
+    [InlineData(false, false, null)]
+    [InlineData(true, false, 10)]
+    [InlineData(false, true, 10)]
+    public async Task AComparisonRead_SaysWhenAWalkMetAnElementAtItsLastLevel(bool windowCut, bool popupCut, int? depthLimit)
+    {
+        // Arrange - a dialog of the window open in front, read before the window
+        const nint dialog = 0x2B0C;
+        _popups.Setup(p => p.IsInForeground(Notepad)).Returns(true);
+        _popups.Setup(p => p.GetPopupList(Notepad)).Returns(new PopupList(
+            [new PopupWindow(dialog, PopupKind.Dialog, "Save As", "#32770", 4242, Notepad, PopupRelation.Owned, null, false)], false));
+        _elements.Setup(e => e.GetUIElementsAsync(It.IsAny<nint>(), It.IsAny<int>(), It.IsAny<UIElementFilter?>(),
+                It.IsAny<IProgress<OperationProgress>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((nint handle, int _, UIElementFilter? _, IProgress<OperationProgress>? _, CancellationToken _) =>
+                Walk(handle, Element("w1e1", "Button", "Save") with { Stamp = new ElementStamp() }) with
+                {
+                    CutAtDepth = handle == dialog ? popupCut : windowCut
+                });
+        var include = new HashSet<DesktopStateSection> { DesktopStateSection.Elements };
+
+        // Act
+        var (compared, _) = await CreateSut().GetStateAsync(Request(window: Notepad, include: include) with { ForComparison = true },
+            CancellationToken.None);
+        var (plain, _) = await CreateSut().GetStateAsync(Request(window: Notepad, include: include), CancellationToken.None);
+
+        // Assert
+        compared.Elements!.DepthLimit.Should().Be(depthLimit);
+        plain.Elements!.DepthLimit.Should().BeNull("only a comparison read says it");
+        JsonSerializer.Serialize(compared, ToolJson.SerializerOptions).Should().NotContain("epthLimit");
+    }
+
+    [Theory]
     [InlineData("ComboBox", new[] { "Value" }, false, null, true)]
     [InlineData("Edit", new[] { "Value" }, false, null, true)]
     [InlineData("ComboBox", new[] { "Value" }, false, 1234, false)]

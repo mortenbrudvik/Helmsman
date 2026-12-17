@@ -103,6 +103,21 @@ public sealed record ElementStamp(
     /// read: unless the read holds lines inside it, a change to that content cannot be seen.
     /// </summary>
     public bool TextUnread { get; init; }
+
+    /// <summary>
+    /// The most characters of a name or automation id that an element line shows; a longer one is cut, and its stamp holds
+    /// a hash of the whole text.
+    /// </summary>
+    internal const int LineTextLength = 100;
+
+    /// <summary>
+    /// A hash of the element's whole name when its line cuts it (it is longer than <see cref="LineTextLength"/>), so a change
+    /// past the cut can be seen; null otherwise.
+    /// </summary>
+    public int? NameHash { get; init; }
+
+    /// <summary>A hash of the element's whole automation id when its line may cut it, as <see cref="NameHash"/>; null otherwise.</summary>
+    public int? AutomationIdHash { get; init; }
 }
 
 /// <summary>
@@ -156,6 +171,14 @@ public record UIElementResult(
     IReadOnlyList<string>? Warnings = null
 )
 {
+    /// <summary>
+    /// A comparison read only (<see cref="UIElementFilter.ForComparison"/>): true when the walk met an element on screen at
+    /// its last level (<see cref="Depth"/>), whose children it does not read, so elements may lie deeper than it went.
+    /// Never serialized.
+    /// </summary>
+    [JsonIgnore]
+    public bool CutAtDepth { get; init; }
+
     /// <summary>
     /// This result with its window title and its elements' AutomationIds cut to <see cref="AppText.MaxLength"/> characters
     /// (<see cref="UIElementInfo.Bounded"/>, roadmap M3.F31); the result itself when nothing needed a cut.

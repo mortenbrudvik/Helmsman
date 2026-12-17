@@ -425,8 +425,9 @@ public sealed class DesktopStateService : IDesktopStateService
         UIElementTruncationReason? reason = null;
         var popupBudget = popups.Count > 0 ? Math.Max(1, request.MaxElements / PopupShareDivisor) : 0;
 
-        // A comparison read keeps each line's stamp, in the order of the lines
+        // A comparison read keeps each line's stamp, in the order of the lines, and whether a walk met an element at its last level
         var stamps = request.ForComparison ? new List<ElementStamp?>() : null;
+        var cut = false;
 
         foreach (var popup in popups)
         {
@@ -462,6 +463,7 @@ public sealed class DesktopStateService : IDesktopStateService
             Append(text, $"# popup {(long)popup.Handle} {popup.Kind}{(string.IsNullOrEmpty(popup.Title) ? "" : $" {Quote(popup.Title)}")}");
             Append(text, UIElementTextFormat.ToText(elements));
             AddStamps(stamps, elements);
+            cut |= read.CutAtDepth;
             count += read.TotalElementCount;
             popupBudget -= read.TotalElementCount;
             if (read.Truncated)
@@ -474,7 +476,7 @@ public sealed class DesktopStateService : IDesktopStateService
         var remaining = request.MaxElements - count;
         if (remaining <= 0)
         {
-            return new ElementsWalk(Stamped(Elements(text, count, true, UIElementTruncationReason.MaxElements, scope, null), stamps),
+            return new ElementsWalk(Stamped(Elements(text, count, true, UIElementTruncationReason.MaxElements, scope, null), stamps, cut),
                 null, excluded);
         }
 
@@ -482,7 +484,7 @@ public sealed class DesktopStateService : IDesktopStateService
         // its hung-window check and first reads, and hand back nothing
         if (stop.IsCancellationRequested)
         {
-            return new ElementsWalk(Stamped(Elements(text, count, true, UIElementTruncationReason.Timeout, scope, null), stamps),
+            return new ElementsWalk(Stamped(Elements(text, count, true, UIElementTruncationReason.Timeout, scope, null), stamps, cut),
                 null, excluded);
         }
 
@@ -493,7 +495,9 @@ public sealed class DesktopStateService : IDesktopStateService
             var error = new DesktopStateError("elements", result.ErrorCode.ToString(),
                 result.Error ?? "The window's elements could not be read.");
             return new ElementsWalk(
-                count > 0 ? Stamped(Elements(text, count, true, reason ?? UIElementTruncationReason.ElementsSkipped, scope, null), stamps) : null,
+                count > 0
+                    ? Stamped(Elements(text, count, true, reason ?? UIElementTruncationReason.ElementsSkipped, scope, null), stamps, cut)
+                    : null,
                 error, excluded);
         }
 
@@ -509,6 +513,8 @@ public sealed class DesktopStateService : IDesktopStateService
             count += result.TotalElementCount;
         }
 
+        cut |= result.CutAtDepth;
+
         if (result.Truncated)
         {
             truncated = true;
@@ -517,7 +523,7 @@ public sealed class DesktopStateService : IDesktopStateService
 
         // The window's warnings explain a thin or empty walk (roadmap M3.F16): a minimized or an elevated window
         return new ElementsWalk(
-            Stamped(Elements(text, count, truncated, truncated ? reason : null, scope, result.AccessibilityWarmup), stamps) with
+            Stamped(Elements(text, count, truncated, truncated ? reason : null, scope, result.AccessibilityWarmup), stamps, cut) with
             {
                 Warnings = result.Warnings
             },
@@ -539,8 +545,11 @@ public sealed class DesktopStateService : IDesktopStateService
         }
     }
 
-    private static DesktopElements Stamped(DesktopElements elements, List<ElementStamp?>? stamps) =>
-        stamps == null ? elements : elements with { Stamps = stamps };
+    /// <summary>
+    /// A comparison read's elements with their stamps, and the depth of the walks when one met an element at its last level.
+    /// </summary>
+    private static DesktopElements Stamped(DesktopElements elements, List<ElementStamp?>? stamps, bool cut) =>
+        stamps == null ? elements : elements with { Stamps = stamps, DepthLimit = cut ? MaxDepth : null };
 
     /// <summary>
     /// The screenshot with Set-of-Marks marks (roadmap M3.F32), made through capture_with_elements' capture once the elements

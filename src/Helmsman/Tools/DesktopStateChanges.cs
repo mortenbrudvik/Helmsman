@@ -68,8 +68,11 @@ public static partial class DesktopStateChanges
         var foreground = after.Foreground is { } front && front.Handle != before.Foreground?.Handle ? front : null;
         var beforePopups = before.Popups ?? [];
         var afterPopups = after.Popups ?? [];
-        var opened = afterPopups.Where(p => beforePopups.All(b => b.Handle != p.Handle)).Select(PopupLine).ToList();
-        var closed = beforePopups.Where(b => afterPopups.All(p => p.Handle != b.Handle)).Select(b => b.Handle).ToList();
+
+        // A popups read that failed tells nothing about the popups: none is reported opened or closed against it
+        var popupsUnread = PopupsUnread(before) || PopupsUnread(after);
+        var opened = popupsUnread ? [] : afterPopups.Where(p => beforePopups.All(b => b.Handle != p.Handle)).Select(PopupLine).ToList();
+        var closed = popupsUnread ? [] : beforePopups.Where(b => afterPopups.All(p => p.Handle != b.Handle)).Select(b => b.Handle).ToList();
 
         // What the reads cannot show: a password's value and the text of a terminal or a document are never read, and a value
         // read in one of them only is no change. The focus is read across the desktop: in another window than this one or its
@@ -80,8 +83,9 @@ public static partial class DesktopStateChanges
         // Content that only the Text pattern shows is unread, unless it shows as text lines inside the element, as a web page's does
         bool Unread(DesktopFocus at) => at.ContentUnread && !ShowsText(afterLines, at.Ref) && !ShowsText(beforeLines, at.Ref);
 
-        // A focus read that failed in either read leaves the focus unknown for the whole comparison: it is not compared
-        var focusUnknown = FocusUnknown(before, windows) || FocusUnknown(after, windows);
+        // A focus read that failed or is missing in either read leaves the focus unknown for the whole comparison, and so does a
+        // focus that nothing tells apart from another (no ref, no name, no automation id): it is not compared
+        var focusUnknown = FocusUnknown(before, windows) || FocusUnknown(after, windows) || Indistinct(before.Focus, after.Focus);
 
         string? focus = null;
         bool? valueChanged = null;
@@ -113,10 +117,22 @@ public static partial class DesktopStateChanges
                 unseen = TextUnseen;
             }
         }
-        else if (before.Focus is { } was && InWindow(was) && (was.IsPassword == true || Unread(was)))
+        else if (before.Focus is { } was)
         {
-            // Nothing has the focus in the read after: what was typed into the element focused before cannot be seen
-            unseen = was.IsPassword == true ? PasswordUnseen : TextUnseen;
+            // Nothing has the focus in the read after: what was typed into the element focused before cannot be seen, and a
+            // value read before only, or not read, is no comparison
+            if (was.IsPassword == true)
+            {
+                unseen = InWindow(was) ? PasswordUnseen : null;
+            }
+            else if (was.ValueStamp != null || was.ValueUnread)
+            {
+                unseen = StatesUnseen;
+            }
+            else if (Unread(was) && InWindow(was))
+            {
+                unseen = TextUnseen;
+            }
         }
 
         var truncated = before.Elements?.Truncated == true || after.Elements?.Truncated == true ? true : (bool?)null;
@@ -192,17 +208,61 @@ public static partial class DesktopStateChanges
             return changes with { Changed = true };
         }
 
-        // A truncated read in which nothing differs may still hide a change past its cap, a line whose states one of the
-        // reads did not hold a toggle or a value that changed, a text pane with no lines inside it a change to its text, and a
-        // password field acted on a new value: unknown, not unchanged
+        // A truncated read in which nothing differs may still hide a change past its cap, a read cut at the depth limit one
+        // below it, a window without elements or popups not read any change at all, an element acted on or focused that no
+        // line holds a change to it, a line whose states one of the reads did not hold a toggle or a value that changed, a
+        // text pane with no lines inside it a change to its text, and a password field acted on a new value: unknown, not
+        // unchanged
         var lines = beforeLines.Concat(afterLines).ToList();
+        bool Unlisted(DesktopFocus? at) => at is { } f && InWindow(f) && (f.Ref is not { } focusRef || lines.All(l => l.Ref != focusRef));
         unseen ??= truncated == true ? TruncatedUnseen
+            : (before.Elements?.DepthLimit ?? after.Elements?.DepthLimit) is { } depth ? DepthUnseen(depth)
+            : lines.Count == 0 ? EmptyUnseen
+            : popupsUnread ? PopupsUnseen
+            : actedOn != null && lines.All(l => l.Ref != actedOn) ? ActedOnUnseen
             : actedOn != null && lines.Any(l => l.Ref == actedOn && l.Stamp is { IsPassword: true }) ? PasswordUnseen
+            : Unlisted(before.Focus) || Unlisted(after.Focus) ? FocusOutsideUnseen
             : lines.Any(l => l.Stamp is not { StatesRead: true }) ? StatesUnseen
             : TextUnreadIn(beforeLines) || TextUnreadIn(afterLines) ? TextUnseen
             : null;
         return unseen != null ? changes with { Changed = null, Warning = unseen } : changes;
     }
+
+    /// <summary>Why nothing differing does not mean that nothing changed: a read stopped at the depth limit.</summary>
+    private static string DepthUnseen(int depth) =>
+        $"changed is null: nothing differs, but the read stops at {depth} levels below the window, so a change to an element " +
+        "deeper than that cannot be seen.";
+
+    /// <summary>Why nothing differing does not mean that nothing changed: neither read holds an element.</summary>
+    private const string EmptyUnseen =
+        "changed is null: nothing differs, but the window exposes no elements, so a change in it cannot be seen.";
+
+    /// <summary>Why nothing differing does not mean that nothing changed: a popups read failed.</summary>
+    private const string PopupsUnseen =
+        "changed is null: nothing differs, but the popups could not be read, so a popup opened or closed cannot be seen.";
+
+    /// <summary>Why nothing differing does not mean that nothing changed: the element acted on is in neither read.</summary>
+    private const string ActedOnUnseen =
+        "changed is null: nothing differs, but the element acted on is not among the elements read (it may lie deeper than " +
+        "the read goes), so a change to it cannot be seen.";
+
+    /// <summary>Why nothing differing does not mean that nothing changed: the focused element is in the window, in neither read.</summary>
+    private const string FocusOutsideUnseen =
+        "changed is null: nothing differs, but the focused element is not among the elements read (it may lie deeper than " +
+        "the read goes), so a change to it cannot be seen.";
+
+    /// <summary>True when <paramref name="state"/>'s popups read failed: it holds no popups list, and an error says why.</summary>
+    private static bool PopupsUnread(DesktopState state) =>
+        state.Popups == null && state.Errors?.Any(e => e.Section == "popups") == true;
+
+    /// <summary>
+    /// True when both reads have a focus that only its control type and window could match (no ref on either side, and no
+    /// name or automation id): another element of the same type is not told from it.
+    /// </summary>
+    private static bool Indistinct(DesktopFocus? was, DesktopFocus? now) =>
+        was != null && now != null && (was.Ref == null || now.Ref == null) &&
+        string.IsNullOrEmpty(was.Name) && string.IsNullOrEmpty(was.AutomationId) &&
+        string.IsNullOrEmpty(now.Name) && string.IsNullOrEmpty(now.AutomationId);
 
     /// <summary>Why nothing differing does not mean that nothing changed: the action was on, or the focus is in, a password field.</summary>
     private const string PasswordUnseen =
@@ -215,16 +275,16 @@ public static partial class DesktopStateChanges
 
     /// <summary>
     /// True when <paramref name="state"/> has no focus and cannot say where it is: its focus read failed or ran out of time,
-    /// or it refused the focused element (another app's, or the agent's own) while the window in front is unknown, the window
-    /// compared or one of its popups (<paramref name="windows"/>), since the element may then be in that window. Not when
-    /// nothing has the focus, nor when a refused focus is in another window in front. A comparison read always reads the
-    /// focus, and one it does not hold always comes with its error.
+    /// it holds no focus read at all, or it refused the focused element (another app's, or the agent's own) while the window
+    /// in front is unknown, the window compared or one of its popups (<paramref name="windows"/>), since the element may then
+    /// be in that window. Not when nothing has the focus, nor when a refused focus is in another window in front. A
+    /// comparison read always reads the focus, and one it does not hold always comes with its error.
     /// </summary>
     private static bool FocusUnknown(DesktopState state, HashSet<long> windows) =>
-        state.Focus == null && state.Errors?.FirstOrDefault(e => e.Section == "focus") is { } error &&
-        error.ErrorCode != nameof(UIElementErrorCode.ElementNotFound) &&
-        (error.ErrorCode is not (nameof(InputErrorCode.TargetDeniedByPolicy) or nameof(InputErrorCode.TargetIsAgentHost)) ||
-         state.Foreground is not { } front || windows.Contains(front.Handle));
+        state.Focus == null && (state.Errors?.FirstOrDefault(e => e.Section == "focus") is not { } error ||
+            (error.ErrorCode != nameof(UIElementErrorCode.ElementNotFound) &&
+             (error.ErrorCode is not (nameof(InputErrorCode.TargetDeniedByPolicy) or nameof(InputErrorCode.TargetIsAgentHost)) ||
+              state.Foreground is not { } front || windows.Contains(front.Handle))));
 
     /// <summary>True when an element of <paramref name="lines"/> has text that only the Text pattern shows, and no text line.</summary>
     private static bool TextUnreadIn(List<Line> lines) =>
@@ -381,6 +441,17 @@ public static partial class DesktopStateChanges
             if (Differs(a.RangeValue, b.RangeValue) || Differs(a.ValueHash, b.ValueHash))
             {
                 parts.Add("value changed");
+            }
+
+            // A name or automation id longer than the line shows, changed past the cut: told by its hash
+            if (wasCore == nowCore && Differs(a.NameHash, b.NameHash))
+            {
+                parts.Add("name changed");
+            }
+
+            if (wasCore == nowCore && Differs(a.AutomationIdHash, b.AutomationIdHash))
+            {
+                parts.Add("automation id changed");
             }
         }
 

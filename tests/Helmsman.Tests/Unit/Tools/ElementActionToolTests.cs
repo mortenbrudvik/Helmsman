@@ -539,7 +539,7 @@ public class ElementActionToolTests
             .Callback((DesktopStateRequest request, CancellationToken _) => order.Add($"read {request.Window}"))
             .ReturnsAsync((DesktopStateRequest request, CancellationToken _) => new DesktopStateSnapshot(
                 new DesktopState(true, request.Window ?? 0x77, "after", null, SessionLockState.Unlocked, null, null, new DesktopInputState(false),
-                    null, null, null, null, null, null, 9), null));
+                    null, null, null, SaveButton, null, NoFocus, 9), null));
         _actions.Setup(a => a.ActAsync(It.IsAny<ElementActionRequest>(), It.IsAny<CancellationToken>()))
             .Callback(() => order.Add("act"))
             .ReturnsAsync(new ElementActionResult(true, "invoke", "w1e7", Handle, ElementActionStatus.Done, ElementActionMethod.Invoke));
@@ -601,6 +601,14 @@ public class ElementActionToolTests
         reads.Should().BeGreaterThan(1);
     }
 
+    /// <summary>A comparison read's elements: the button acted on, its states read.</summary>
+    private static readonly DesktopElements SaveButton =
+        new("w1e7 Button 'Save' @10,10 80x24", 1, false, null, ElementSearchScope.Window) { Stamps = [new ElementStamp()] };
+
+    /// <summary>A comparison read's errors when nothing has the focus: its focus read found no focused element.</summary>
+    private static readonly IReadOnlyList<DesktopStateError> NoFocus =
+        [new DesktopStateError("focus", "ElementNotFound", "No element has keyboard focus.")];
+
     [Theory]
     [InlineData("w1e7", null)]
     [InlineData("w1e8", false)]
@@ -618,7 +626,7 @@ public class ElementActionToolTests
             .ReturnsAsync((DesktopStateRequest request, CancellationToken _) => new DesktopStateSnapshot(
                 new DesktopState(true, request.Window ?? Handle, "Sign in", null, SessionLockState.Unlocked, null, null,
                     new DesktopInputState(false), null, null, null,
-                    new DesktopElements(text, 3, false, null, ElementSearchScope.Window) { Stamps = stamps }, null, null, 9), null));
+                    new DesktopElements(text, 3, false, null, ElementSearchScope.Window) { Stamps = stamps }, null, NoFocus, 9), null));
         _actions.Setup(a => a.ActAsync(It.IsAny<ElementActionRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ElementActionResult(true, "set_value", "w1e7", Handle, ElementActionStatus.Done, ElementActionMethod.Value));
 
@@ -638,7 +646,7 @@ public class ElementActionToolTests
             .ReturnsAsync((DesktopStateRequest request, CancellationToken _) => new DesktopStateSnapshot(
                 new DesktopState(true, request.Window ?? Handle, "Sign in", null, SessionLockState.Unlocked, null, null,
                     new DesktopInputState(false), null, null, null,
-                    new DesktopElements(text, 3, false, null, ElementSearchScope.Window) { Stamps = stamps }, null, null, 9), null));
+                    new DesktopElements(text, 3, false, null, ElementSearchScope.Window) { Stamps = stamps }, null, NoFocus, 9), null));
         _actions.Setup(a => a.ActAsync(It.IsAny<ElementActionRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ElementActionResult(true, "set_value", "w1e8", Handle, ElementActionStatus.Done, ElementActionMethod.Value));
 
@@ -646,6 +654,7 @@ public class ElementActionToolTests
             observe: ObserveMode.Changes);
 
         result.Payload<ElementActionResult>().Changes!.Changed.Should().BeNull();
+        result.Payload<ElementActionResult>().Changes!.Warning.Should().Contain("password field");
     }
 
     [Theory]

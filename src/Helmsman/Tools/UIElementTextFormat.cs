@@ -23,7 +23,7 @@ namespace Helmsman.Tools;
 public static class UIElementTextFormat
 {
     /// <summary>Longer names are cut to this many characters and an ellipsis.</summary>
-    public const int MaxNameLength = 100;
+    public const int MaxNameLength = ElementStamp.LineTextLength;
 
     /// <summary>The elements as text: one line per element, in reading order, joined by '\n'.</summary>
     public static string ToText(IReadOnlyList<UIElementInfo> elements)

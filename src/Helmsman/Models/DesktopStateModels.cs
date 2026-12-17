@@ -206,6 +206,13 @@ public sealed record DesktopElements(
     /// </summary>
     [JsonIgnore]
     public IReadOnlyList<ElementStamp?>? Stamps { get; init; }
+
+    /// <summary>
+    /// A comparison read only: the number of levels the walk reads below a window, when it listed an element at the last of
+    /// them, whose children it never reads; null otherwise. A change deeper than that cannot be seen. Never serialized.
+    /// </summary>
+    [JsonIgnore]
+    public int? DepthLimit { get; init; }
 }
 
 /// <summary>A part of get_desktop_state's observation that was not read, and why; the rest of the observation is still returned.</summary>
