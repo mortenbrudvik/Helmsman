@@ -1,7 +1,9 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ModelContextProtocol.Protocol;
 using Helmsman.Infrastructure;
+using Helmsman.Tools;
 
 namespace Helmsman.Tests.Contract;
 
@@ -159,11 +161,14 @@ public class ToolPayloadBudgetTests
     /// then 67,309 tokens, 269,233 bytes after the rename to Helmsman shortened the captures' default folder and list_layouts' presets folder in their descriptions (-8);
     /// then 67,311 tokens, 269,243 bytes after the settings were renamed HELMSMAN_ (HELMSMAN_ALLOW_USER_CLIPBOARD in get_clipboard's description, HELMSMAN_LAYOUTS_PATH in list_layouts') (+2);
     /// then 67,349 tokens, 269,393 bytes after the capture warnings CaptureUnchangedAfterInput and ExclusiveFullscreen in capture_window's and capture_with_elements' warnings sentence (+38);
+    /// then 67,593 tokens, 270,369 bytes after observe 'changes' on the seven action tools and observe on run_steps, so an agent
+    /// sees what an action changed in the same round (the shared observe sentence, element_action's, and run_steps' observe
+    /// parameter and sentence) (+244);
     /// DefaultToolListTokenBudget measures the tools served by default), so every addition to the surface is a decision. When a change
     /// adds to the surface on purpose, raise it in the same change by what the failure message measures; when a change
     /// trims descriptions, lower it.
     /// </summary>
-    public const int ToolListTokenBudget = 67_349;
+    public const int ToolListTokenBudget = 67_593;
 
     /// <summary>
     /// The token budget of the default tools/list (roadmap M6.1): the tools a server started without HELMSMAN_TOOLSETS,
@@ -192,11 +197,12 @@ public class ToolPayloadBudgetTests
     /// then 57,216 tokens (228,861 bytes) after only primary clicks, moves and scrolls in allowHostTarget's description, as for ToolListTokenBudget (+6);
     /// then 57,207 tokens (228,826 bytes) after the rename to Helmsman, as for ToolListTokenBudget (-9);
     /// then 57,209 tokens (228,836 bytes) after the HELMSMAN_ settings, as for ToolListTokenBudget (+2);
-    /// then 57,247 tokens (228,986 bytes) after the capture warnings CaptureUnchangedAfterInput and ExclusiveFullscreen, as for ToolListTokenBudget (+38).
+    /// then 57,247 tokens (228,986 bytes) after the capture warnings CaptureUnchangedAfterInput and ExclusiveFullscreen, as for ToolListTokenBudget (+38);
+    /// then 57,491 tokens (229,962 bytes) after observe 'changes' and run_steps' observe, as for ToolListTokenBudget (+244).
     /// A tool in a toolset that is off by default never moves it; a change to the default
     /// surface raises it by what the failure message measures, in the same change, or lowers it.
     /// </summary>
-    public const int DefaultToolListTokenBudget = 57_247;
+    public const int DefaultToolListTokenBudget = 57_491;
 
     /// <summary>
     /// The most tokens one tool object (name, title, description, input schema, annotations) may cost in tools/list (roadmap
@@ -221,13 +227,13 @@ public class ToolPayloadBudgetTests
         ["monitors"] = 212, // 176 with the monitor name that is not friendlyName (the review's description pass); 167: get_monitors alone since M6.1b (314 with get_primary_monitor and list_screens; 118 before M6.7's identity fields)
         ["capture"] = 6_329, // 6,281 with the captures' default folder after the rename to Helmsman (6,288 before); 6,293 with the monitor's device name (the review's second description pass); 6,291 without the default-size sentence the format and maxDimension parameters repeat, with a capture's last 32 (the review's description pass); 6,388 after the review fixes; 6,390 without take_screenshot's monitorIndex (3.0.0); 6,419 after M7.1b's includeCursor and gridSpacing on take_screenshot, capture_region and capture_window and capture_region's zoom (+322); 6,097 after M7.1's captureMethod on capture_window and capture_with_elements (+147); before it: 5,914 (5,856 before M6.7's monitor on take_screenshot)
         ["elements"] = 8_359, // 8,347 with get_desktop_state's sessionLock (issue #18); 8,323 with denied embedded elements on the reads and clamped ranges said so (the review's description pass); 8,282 with get_ui_elements' text default (3.0.0); 8,262 before
-        ["input"] = 15_667, // 15,636 at 4.0.0, measured after the review fixes; 15,631 with the narrower allowlist and mouse modifiers refused for the host (+47); 15,584 with the allowlist for the host in allowHostTarget's description (+187); 15,397 with the paste, drag and right or middle click refusal for the host and respond_to_dialog's read (+142); 15,255 with the whole input shown in allowHostTarget's question and TextTooLong over 300 characters (+150); 15,105 with send_keys' and press_keys' Win+R and Win+X sentence (+46); 15,059 with allowHostTarget's question to the user in the allowHostTarget descriptions (+108); 14,915 with file_dialog's replace prompt answered when it names the file in full and press_keys' ABNT keys told from the VK_OEM ones (the follow-up to the docs pass); 14,900 with press_keys' oem_comma, oem_period, oem_102, abnt_c1 and abnt_c2 (the docs pass's cross-file notes); 14,888 with the shorter pause sentence every input tool carries, and drag's and type_text's (input is paused, not only by the user), and mouse_click's windowHandle sentence (the review's second description pass); 14,948 with UserInterrupted on type_text and drag, file_dialog's extensionless overwrite and clamped ranges said so (the review's description pass); 14,838: 10 tools, with scroll's modifiers and press_keys' oem key names (issue #8; 14,758 before; 19,415 with the click trio before M6.1b)
+        ["input"] = 15_807, // 15,776 with observe 'changes' in the shared observe sentence (+109); 15,636 at 4.0.0, measured after the review fixes; 15,631 with the narrower allowlist and mouse modifiers refused for the host (+47); 15,584 with the allowlist for the host in allowHostTarget's description (+187); 15,397 with the paste, drag and right or middle click refusal for the host and respond_to_dialog's read (+142); 15,255 with the whole input shown in allowHostTarget's question and TextTooLong over 300 characters (+150); 15,105 with send_keys' and press_keys' Win+R and Win+X sentence (+46); 15,059 with allowHostTarget's question to the user in the allowHostTarget descriptions (+108); 14,915 with file_dialog's replace prompt answered when it names the file in full and press_keys' ABNT keys told from the VK_OEM ones (the follow-up to the docs pass); 14,900 with press_keys' oem_comma, oem_period, oem_102, abnt_c1 and abnt_c2 (the docs pass's cross-file notes); 14,888 with the shorter pause sentence every input tool carries, and drag's and type_text's (input is paused, not only by the user), and mouse_click's windowHandle sentence (the review's second description pass); 14,948 with UserInterrupted on type_text and drag, file_dialog's extensionless overwrite and clamped ranges said so (the review's description pass); 14,838: 10 tools, with scroll's modifiers and press_keys' oem key names (issue #8; 14,758 before; 19,415 with the click trio before M6.1b)
         ["clipboard"] = 750, // 733 with HELMSMAN_ALLOW_USER_CLIPBOARD in get_clipboard's description; 732 with set_clipboard's pause wording (the review's second description pass); 734
         ["launch"] = 3_524, // 3,492 at 4.0.0, measured after the review fixes; 3,488 with the refused system tools and installer, shortcut and console files named in launch_application's arguments and the batch items' (the launch guard blocklist); 3,435 with the batch items named as launch_application's parameters except waitForWindow and waitTimeoutMs (the review's second description pass); 3,417 with the batch items' arguments and runAsAdmin, a single launch's ElevationNotConfirmed and a placement's unknown or missing member (the review's description pass); 3,371 after the review fixes; 3,335 with launch_application's UnsafeChromiumSwitch sentence (review F2); 3,292 without the placement's monitorIndex (3.0.0); 3,336 (2,890 before M6.7's placement monitor, 2,979 before M6.5's list_installed_apps and runAsAdmin)
         ["process"] = 2_343, // 2,307 after the review's description pass; 2,314 after the review fixes; 2,282 (1,921 before M6.6's list_processes parameters and fields)
         ["layouts"] = 2_035, // 1,997 with HELMSMAN_LAYOUTS_PATH in list_layouts' description; 1,996 with list_layouts' presets folder after the rename to Helmsman (1,998 before); 1,999 with the placements' monitor device name (the review's second description pass); 1,997 after the review fixes; 1,992 (1,181 before M6.8's save_layout placements and apply_layout dryRun and placements)
         ["workspaces"] = 620, // 609: save_workspace and restore_workspace, off by default (roadmap M7.5)
-        ["steps"] = 1_130, // 1,100 at 4.0.0, measured after the review fixes; 1,094 with UserInterrupted and the takeover warning (the review's description pass); 1,062 after the review fixes; 1,055: run_steps alone (roadmap M6.2), its description and the steps' item schema with the tool list
+        ["steps"] = 1_235, // 1,205 with run_steps' observe parameter and sentence (+75); 1,100 at 4.0.0, measured after the review fixes; 1,094 with UserInterrupted and the takeover warning (the review's description pass); 1,062 after the review fixes; 1,055: run_steps alone (roadmap M6.2), its description and the steps' item schema with the tool list
         ["browser"] = 4_396, // 4,360 with list_tabs' shownTargetId left out when it cannot be told (the review's second description pass); 4,351 with list_tabs' shown tab, close_debug_browser's ProcessTreeUnreadable and clamped timeouts (the review's description pass); 4,318 after the review fixes; 4,334 without the placement's monitorIndex (3.0.0); 4,356 (4,674 with get_active_browser_url before M6.1b; 4,315 before M6.7's placement monitor)
         ["browser-actions"] = 3_580, // 3,544 with the window selector named without find_windows (the review's description pass); 3,577 (off by default)
         ["browser-script"] = 499, // 463 with the window selector named without find_windows (the review's description pass); 468 (off by default)
@@ -401,6 +407,62 @@ public class ToolPayloadBudgetTests
         var screenshot = Json(await EveryToolContractTests.TypicalCallAsync("take_screenshot"));
         screenshot.GetProperty("width").GetInt32().Should().Be(1568, "a 2560 x 1440 monitor is scaled to the default long edge");
         screenshot.GetProperty("originalWidth").GetInt32().Should().Be(2560);
+    }
+
+    /// <summary>
+    /// observe 'changes' (the speed work, December 2026): the typical change of an action, 8 elements added and 2 renamed
+    /// in the typical Notepad state with a new title, stays within this, measured as the action tools return it. The caps of
+    /// <see cref="DesktopStateChanges"/> (30 added, 10 removed, 10 updated) bound the worst case to
+    /// <see cref="ChangesAtTheCapsTokenBudget"/>. A ratchet just above the measured 161 tokens.
+    /// </summary>
+    public const int TypicalChangesTokenBudget = 200;
+
+    /// <summary>
+    /// observe 'changes' at its caps: 30 lines added, 10 removed and 10 updated, each of a typical length. A ratchet just above
+    /// the measured 805 tokens.
+    /// </summary>
+    public const int ChangesAtTheCapsTokenBudget = 850;
+
+    [Fact]
+    public async Task TypicalChanges_StayWithinTheirTokenBudget()
+    {
+        // Arrange - the typical state as after; before it, the first 8 lines were not there and the next 2 had other names
+        var after = JsonSerializer.Deserialize<DesktopState>(
+            (await EveryToolContractTests.TypicalCallAsync("get_desktop_state")).Content.OfType<TextContentBlock>().Single().Text,
+            ToolJson.SerializerOptions)!;
+        var lines = after.Elements!.Text!.Split('\n');
+        lines.Length.Should().BeGreaterThan(12, "the typical state lists a window's worth of elements");
+        var renamed = lines.Skip(8).Select((line, i) => i < 2 ? Regex.Replace(line, "'[^']*'", "'Old name'") : line);
+        var before = after with { WindowTitle = "Untitled - Notepad", Elements = after.Elements with { Text = string.Join('\n', renamed) } };
+
+        // Act
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+        var tokens = ToolSurface.EstimatedTokens(Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(changes, ToolJson.SerializerOptions)));
+
+        // Assert
+        changes.Changed.Should().BeTrue();
+        tokens.Should().BeLessThanOrEqualTo(TypicalChangesTokenBudget, "a typical changes result is about {0} tokens", tokens);
+    }
+
+    [Fact]
+    public void ChangesAtTheCaps_StayWithinTheirTokenBudget()
+    {
+        // Arrange - 60 removed, 60 added and 20 renamed lines of a typical length, so every cap is reached
+        static string Line(int i, string name) => $"w1e{i} Button '{name}' aid=button{i} @{i},{i * 2} 80x24";
+        var beforeLines = Enumerable.Range(1, 80).Select(i => Line(i, $"Old button {i}")).ToList();
+        var afterLines = Enumerable.Range(61, 20).Select(i => Line(i, $"New button {i}"))
+            .Concat(Enumerable.Range(100, 60).Select(i => Line(i, $"Added button {i}"))).ToList();
+        DesktopState State(IEnumerable<string> text) => new(true, 0x100, "Form", null, SessionLockState.Unlocked, null, null,
+            new DesktopInputState(false), null, null, null,
+            new DesktopElements(string.Join('\n', text), 80, false, null, ElementSearchScope.Window), null, null, 1);
+
+        // Act
+        var changes = DesktopStateChanges.Compare(State(beforeLines), State(afterLines), beforeWindowGone: false);
+        var tokens = ToolSurface.EstimatedTokens(Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(changes, ToolJson.SerializerOptions)));
+
+        // Assert
+        (changes.AddedMore, changes.RemovedMore, changes.UpdatedMore).Should().Be((30, 50, 10));
+        tokens.Should().BeLessThanOrEqualTo(ChangesAtTheCapsTokenBudget, "changes at the caps are about {0} tokens", tokens);
     }
 
     private static (int Width, int Height) ImageSize(IReadOnlyList<string> text)

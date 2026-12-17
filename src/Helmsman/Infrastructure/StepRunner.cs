@@ -18,6 +18,9 @@ public sealed record CheckedStep(int Number, string Tool, IReadOnlySet<string> P
 /// <summary>What a run did: the result, and the images of the steps whose whole result it returns.</summary>
 public sealed record StepRunOutcome(RunStepsResult Result, IReadOnlyList<ImageContentBlock> Images);
 
+/// <summary>What the call takes of a run's result after the steps (run_steps' observe): characters of JSON and images.</summary>
+public readonly record struct StepRunReserve(int TextLength, int Images);
+
 /// <summary>
 /// Runs the steps of run_steps (roadmap M6.2, owner decision D7) on one window: checks them all before anything runs, holds
 /// the input gate for the whole run through a lease its own steps pass, calls each step's tool through an
@@ -78,7 +81,7 @@ public sealed partial class StepRunner
     /// The most characters of JSON the steps' own results take in a run's result together, about 6,000 tokens. The failed
     /// step's and the last step's come first, then the return true steps' in order, then the warnings of the other steps that
     /// ran, in order (<see cref="StepOutcome.Warnings"/>); one that does not fit is left out, and its step says so
-    /// (resultOmitted).
+    /// (resultOmitted). What the call itself adds after the run (run_steps' observe) comes off this first.
     /// </summary>
     public const int MaxResultTextLength = 24_000;
 
@@ -271,6 +274,21 @@ public sealed partial class StepRunner
     /// <see cref="LayoutRefusal"/>). Nothing was done.
     /// </exception>
     /// <exception cref="OperationCanceledException">The client cancelled the call; the steps that ran are not undone.</exception>
+    public Task<StepRunOutcome> RunAsync(
+        nint window,
+        IReadOnlyList<CheckedStep> steps,
+        IStepDispatcher dispatcher,
+        TimeSpan maxDuration,
+        TimeSpan delayBetweenSteps,
+        IProgress<OperationProgress>? progress,
+        CancellationToken cancellationToken) =>
+        RunAsync(window, steps, dispatcher, maxDuration, delayBetweenSteps, progress, cancellationToken, afterRun: null);
+
+    /// <inheritdoc cref="RunAsync(nint, IReadOnlyList{CheckedStep}, IStepDispatcher, TimeSpan, TimeSpan, IProgress{OperationProgress}?, CancellationToken)"/>
+    /// <param name="afterRun">
+    /// Called once after the last step that ran, also after a failed one, with the input gate released: what it returns of
+    /// <see cref="MaxResultTextLength"/> and <see cref="MaxImages"/> is kept from the steps' results.
+    /// </param>
     public async Task<StepRunOutcome> RunAsync(
         nint window,
         IReadOnlyList<CheckedStep> steps,
@@ -278,7 +296,8 @@ public sealed partial class StepRunner
         TimeSpan maxDuration,
         TimeSpan delayBetweenSteps,
         IProgress<OperationProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<CancellationToken, Task<StepRunReserve>>? afterRun)
     {
         ArgumentNullException.ThrowIfNull(steps);
         ArgumentNullException.ThrowIfNull(dispatcher);
@@ -434,7 +453,9 @@ public sealed partial class StepRunner
             }
         }
 
-        var outcome = Outcome(steps, ran, stop, stopCode, stopError, _time.GetElapsedTime(started));
+        var elapsed = _time.GetElapsedTime(started);
+        var reserve = afterRun == null ? default : await afterRun(cancellationToken).ConfigureAwait(false);
+        var outcome = Outcome(steps, ran, stop, stopCode, stopError, elapsed, reserve);
         return takeoverWarning != null
             ? outcome with { Result = outcome.Result with { Warning = takeoverWarning } }
             : outcome;
@@ -1047,7 +1068,8 @@ public sealed partial class StepRunner
     // ---- The result ----
 
     private static StepRunOutcome Outcome(
-        IReadOnlyList<CheckedStep> steps, IReadOnlyList<Ran> ran, StepStopReason? stop, string? stopCode, string? stopError, TimeSpan elapsed)
+        IReadOnlyList<CheckedStep> steps, IReadOnlyList<Ran> ran, StepStopReason? stop, string? stopCode, string? stopError, TimeSpan elapsed,
+        StepRunReserve reserve)
     {
         // The steps whose whole result is returned: a failed one, the last that ran, and the return true ones
         var lastRan = ran.Count - 1;
@@ -1056,7 +1078,7 @@ public sealed partial class StepRunner
         // Within MaxResultTextLength: the failed and the last first, then in step order
         var returned = new HashSet<int>();
         var omitted = new HashSet<int>();
-        var room = MaxResultTextLength;
+        var room = Math.Max(0, MaxResultTextLength - reserve.TextLength);
         foreach (var i in full.OrderBy(i => i == lastRan || !ran[i].Ok ? 0 : 1).ThenBy(i => i))
         {
             if (ran[i].Body is not { } body)
@@ -1117,7 +1139,7 @@ public sealed partial class StepRunner
         var images = full.Where(i => ran[i].Ok)
             .SelectMany(i => ran[i].Images.Select(image => (Step: i, Image: image)))
             .OrderBy(x => x.Step == lastRan ? 0 : 1).ThenBy(x => x.Step)
-            .Take(MaxImages)
+            .Take(Math.Max(0, MaxImages - reserve.Images))
             .OrderBy(x => x.Step)
             .Select(x => x.Image)
             .ToList();

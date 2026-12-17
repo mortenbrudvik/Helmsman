@@ -2373,13 +2373,14 @@
             "default": null
           },
           "observe": {
-            "description": "'state' adds get_desktop_state's observation of the window acted on (else of the window in front) after the action, as observed; 'screenshot' also a capture of it as image content. Default: 'none'.",
+            "description": "'state' adds get_desktop_state's observation of the window acted on (else of the window in front) after the action, as observed; 'screenshot' also a capture of it as image content; 'changes' only what the action changed, as changes. Default: 'none'.",
             "default": "none",
             "type": "string",
             "enum": [
               "none",
               "state",
-              "screenshot"
+              "screenshot",
+              "changes"
             ]
           }
         },
@@ -2401,7 +2402,7 @@
     {
       "name": "element_action",
       "title": "Act on UI Element",
-      "description": "Act on one UI element through UI Automation patterns, without moving the mouse or needing the window in front: invoke, click, toggle, set_value, append_text, select, add_to_selection, remove_from_selection, expand, collapse, scroll_into_view, scroll, set_range_value, realize, focus; double_click and right_click are guarded mouse clicks; window_close, window_minimize and window_maximize are for windows inside an application (a top-level window: close_window, set_window_state); menu_path opens the menu path in value, such as 'File>Save As' (each item expanded, the last invoked, through the submenus they open), from the window or a menu bar's or open menu's ref. Name the element by ref (from find_ui_elements or get_ui_elements), or by handle or window plus name, automationId, controlType or className (in its open menus and dialogs too while its app is in front: scope), which must match exactly one element (else AmbiguousElement or ElementNotFound; OperationTimedOut when the search did not finish). Returns method, before and after (value, toggle, expand and selection state, name, enabled), outcomeVerified and openedPopup (a window of the app that appeared). A disabled or offscreen element is refused (ElementNotEnabled, ElementOffscreen: use scroll_into_view); an element without the pattern is PatternNotSupported unless fallback mouse allows a guarded click. An action that waits for a dialog it opened returns status InvokedPendingModal with openedPopup: answer the dialog. realize makes an item of a virtualized list real and scrolls it into view; by criteria it also finds items the list has not realized (maxScrolls: by scrolling the list). A password field's value is never read or returned. Refused, with nothing done, for apps the user's policy denies, also their elements inside another app's window (TargetDeniedByPolicy), the agent's own host window (TargetIsAgentHost), elevated apps (TargetElevated), a window a modal dialog blocks (BlockedByModal), and while input is paused (PausedByUser: stop and ask the user, never try to resume). observe 'state' adds get_desktop_state's observation of the window after the action (observed), 'screenshot' also a capture of it as image content.",
+      "description": "Act on one UI element through UI Automation patterns, without moving the mouse or needing the window in front: invoke, click, toggle, set_value, append_text, select, add_to_selection, remove_from_selection, expand, collapse, scroll_into_view, scroll, set_range_value, realize, focus; double_click and right_click are guarded mouse clicks; window_close, window_minimize and window_maximize are for windows inside an application (a top-level window: close_window, set_window_state); menu_path opens the menu path in value, such as 'File>Save As' (each item expanded, the last invoked, through the submenus they open), from the window or a menu bar's or open menu's ref. Name the element by ref (from find_ui_elements or get_ui_elements), or by handle or window plus name, automationId, controlType or className (in its open menus and dialogs too while its app is in front: scope), which must match exactly one element (else AmbiguousElement or ElementNotFound; OperationTimedOut when the search did not finish). Returns method, before and after (value, toggle, expand and selection state, name, enabled), outcomeVerified and openedPopup (a window of the app that appeared). A disabled or offscreen element is refused (ElementNotEnabled, ElementOffscreen: use scroll_into_view); an element without the pattern is PatternNotSupported unless fallback mouse allows a guarded click. An action that waits for a dialog it opened returns status InvokedPendingModal with openedPopup: answer the dialog. realize makes an item of a virtualized list real and scrolls it into view; by criteria it also finds items the list has not realized (maxScrolls: by scrolling the list). A password field's value is never read or returned. Refused, with nothing done, for apps the user's policy denies, also their elements inside another app's window (TargetDeniedByPolicy), the agent's own host window (TargetIsAgentHost), elevated apps (TargetElevated), a window a modal dialog blocks (BlockedByModal), and while input is paused (PausedByUser: stop and ask the user, never try to resume). observe 'state' adds get_desktop_state's observation of the window after the action (observed), 'screenshot' also a capture of it as image content, 'changes' only what changed (changes).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2650,13 +2651,14 @@
             "default": 5000
           },
           "observe": {
-            "description": "What to return about the desktop after the action: 'none' (default), 'state' (get_desktop_state's default observation of the element's window, or of the window in front once that closed, as observed; needs get_desktop_state to be served) or 'screenshot' (as state, plus a capture of that window as image content with a captureId; needs capture_window to be served too).",
+            "description": "What to return about the desktop after the action: 'none' (default), 'state' (get_desktop_state's default observation of the element's window, or of the window in front once that closed, as observed; needs get_desktop_state to be served) or 'screenshot' (as state, plus a capture of that window as image content with a captureId; needs capture_window to be served too) or 'changes' (only what the action changed, as changes).",
             "default": "none",
             "type": "string",
             "enum": [
               "none",
               "state",
-              "screenshot"
+              "screenshot",
+              "changes"
             ]
           }
         },
@@ -5522,13 +5524,14 @@
             "default": null
           },
           "observe": {
-            "description": "'state' adds get_desktop_state's observation of the window acted on (else of the window in front) after the action, as observed; 'screenshot' also a capture of it as image content. Default: 'none'.",
+            "description": "'state' adds get_desktop_state's observation of the window acted on (else of the window in front) after the action, as observed; 'screenshot' also a capture of it as image content; 'changes' only what the action changed, as changes. Default: 'none'.",
             "default": "none",
             "type": "string",
             "enum": [
               "none",
               "state",
-              "screenshot"
+              "screenshot",
+              "changes"
             ]
           }
         },
@@ -5938,13 +5941,14 @@
             "default": false
           },
           "observe": {
-            "description": "'state' adds get_desktop_state's observation of the window acted on (else of the window in front) after the action, as observed; 'screenshot' also a capture of it as image content. Default: 'none'.",
+            "description": "'state' adds get_desktop_state's observation of the window acted on (else of the window in front) after the action, as observed; 'screenshot' also a capture of it as image content; 'changes' only what the action changed, as changes. Default: 'none'.",
             "default": "none",
             "type": "string",
             "enum": [
               "none",
               "state",
-              "screenshot"
+              "screenshot",
+              "changes"
             ]
           }
         },
@@ -6462,13 +6466,14 @@
             "default": 5000
           },
           "observe": {
-            "description": "'state' adds get_desktop_state's observation of the window acted on (else of the window in front) after the action, as observed; 'screenshot' also a capture of it as image content. Default: 'none'.",
+            "description": "'state' adds get_desktop_state's observation of the window acted on (else of the window in front) after the action, as observed; 'screenshot' also a capture of it as image content; 'changes' only what the action changed, as changes. Default: 'none'.",
             "default": "none",
             "type": "string",
             "enum": [
               "none",
               "state",
-              "screenshot"
+              "screenshot",
+              "changes"
             ]
           }
         }
@@ -6529,7 +6534,7 @@
     {
       "name": "run_steps",
       "title": "Run Steps",
-      "description": "Run up to 50 steps on one window in one call instead of one call each: a form fill (element_action set_value, toggle, select, invoke), a key sequence, a dialog to wait for and answer. A step is a tool of the list with that tool's own args, as a direct call takes them. Every step is checked first: a wrong one refuses the run (InvalidArguments) and nothing is done. A step that names no window gets window; a step may act only on window, its dialogs and its process's windows (get_focused_element and wait_for_window only read, anywhere). The run holds the input gate (no other call's input lands between steps) for at most maxDurationMs, and stops at the first failed step unless it is optional; the rest are skipped, and nothing is undone. It also stops on a pause (PausedByUser), when maxDurationMs runs out (OperationTimedOut), when another window takes the front after window or its dialog had it (TargetNotForeground: it never takes it back), and on the user's own input when takeover detection is set to stop (UserInterrupted; warn only warns, and a warning says when detection did not work). Check a state with wait_for_window (condition foreground) or wait_for_element, timeoutMs 0. Refused in a step: paste (type_text types, unicode or keys), file output, window_close, scope desktop, allowHostTarget, and keys that close, quit or lock (ctrl+w, ctrl+q); other keys act in window as in a direct call (ctrl+s saves). A whole value \"$steps.<id>.<path>\" takes an earlier step's ref, handle, captureId or clickPoint.x/y, e.g. \"$steps.find.elements[0].ref\". Returns success, ran, total, stoppedBy, and steps (status ok, failed or skipped, errorCode, elapsedMs; result for a failed step, the last step and return: true, warnings for the others), with at most 2 images. Each step is audited as its own call.",
+      "description": "Run up to 50 steps on one window in one call instead of one call each: a form fill (element_action set_value, toggle, select, invoke), a key sequence, a dialog to wait for and answer. A step is a tool of the list with that tool's own args, as a direct call takes them. Every step is checked first: a wrong one refuses the run (InvalidArguments) and nothing is done. A step that names no window gets window; a step may act only on window, its dialogs and its process's windows (get_focused_element and wait_for_window only read, anywhere). The run holds the input gate (no other call's input lands between steps) for at most maxDurationMs, and stops at the first failed step unless it is optional; the rest are skipped, and nothing is undone. It also stops on a pause (PausedByUser), when maxDurationMs runs out (OperationTimedOut), when another window takes the front after window or its dialog had it (TargetNotForeground: it never takes it back), and on the user's own input when takeover detection is set to stop (UserInterrupted; warn only warns, and a warning says when detection did not work). Check a state with wait_for_window (condition foreground) or wait_for_element, timeoutMs 0. Refused in a step: paste (type_text types, unicode or keys), file output, window_close, scope desktop, allowHostTarget, and keys that close, quit or lock (ctrl+w, ctrl+q); other keys act in window as in a direct call (ctrl+s saves). A whole value \"$steps.<id>.<path>\" takes an earlier step's ref, handle, captureId or clickPoint.x/y, e.g. \"$steps.find.elements[0].ref\". Returns success, ran, total, stoppedBy, and steps (status ok, failed or skipped, errorCode, elapsedMs; result for a failed step, the last step and return: true, warnings for the others), with at most 2 images. observe reads window once after the last step that ran (also a failed one); one over half the text is left out with a warning, a screenshot is one of the 2 images. Each step is audited as its own call.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -6668,6 +6673,17 @@
             "description": "The pause between two steps, in milliseconds (default: 50, min: 0, max: 2000)",
             "type": "integer",
             "default": 50
+          },
+          "observe": {
+            "description": "'state', 'screenshot' or 'changes' (since before the first step), as on the action tools (default: 'none')",
+            "default": "none",
+            "type": "string",
+            "enum": [
+              "none",
+              "state",
+              "screenshot",
+              "changes"
+            ]
           }
         },
         "required": [
@@ -7267,13 +7283,14 @@
             "default": false
           },
           "observe": {
-            "description": "'state' adds get_desktop_state's observation of the window acted on (else of the window in front) after the action, as observed; 'screenshot' also a capture of it as image content. Default: 'none'.",
+            "description": "'state' adds get_desktop_state's observation of the window acted on (else of the window in front) after the action, as observed; 'screenshot' also a capture of it as image content; 'changes' only what the action changed, as changes. Default: 'none'.",
             "default": "none",
             "type": "string",
             "enum": [
               "none",
               "state",
-              "screenshot"
+              "screenshot",
+              "changes"
             ]
           },
           "delayMs": {
@@ -8503,13 +8520,14 @@
             "default": false
           },
           "observe": {
-            "description": "'state' adds get_desktop_state's observation of the window acted on (else of the window in front) after the action, as observed; 'screenshot' also a capture of it as image content. Default: 'none'.",
+            "description": "'state' adds get_desktop_state's observation of the window acted on (else of the window in front) after the action, as observed; 'screenshot' also a capture of it as image content; 'changes' only what the action changed, as changes. Default: 'none'.",
             "default": "none",
             "type": "string",
             "enum": [
               "none",
               "state",
-              "screenshot"
+              "screenshot",
+              "changes"
             ]
           }
         },

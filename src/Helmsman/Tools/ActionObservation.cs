@@ -99,21 +99,44 @@ public static class ActionObservation
     /// </summary>
     /// <param name="window">The window the action was for (zero for none).</param>
     /// <remarks>An observation that fails never turns the action's result into an error: it becomes a warning in changes.</remarks>
+    public static Task<CallToolResult> ResultAsync<T>(
+        T result, bool success, long window, bool refusedWindow, ObserveMode observe, Func<T, DesktopState, T> withObserved,
+        IDesktopStateService? desktopState, IWindowService? windows, CancellationToken cancellationToken) =>
+        ResultAsync(result, success, window, refusedWindow, observe, withObserved, desktopState, windows, cancellationToken,
+            before: null, withChanges: null);
+
+    /// <inheritdoc cref="ResultAsync{T}(T, bool, long, bool, ObserveMode, Func{T, DesktopState, T}, IDesktopStateService?, IWindowService?, CancellationToken)"/>
+    /// <param name="before">observe 'changes': the read before the action (<see cref="BeforeAsync"/>).</param>
+    /// <param name="withChanges">observe 'changes': adds what changed to the result.</param>
     public static async Task<CallToolResult> ResultAsync<T>(
         T result, bool success, long window, bool refusedWindow, ObserveMode observe, Func<T, DesktopState, T> withObserved,
+        IDesktopStateService? desktopState, IWindowService? windows, CancellationToken cancellationToken,
+        ObservationBaseline? before, Func<T, ObservedChanges, T>? withChanges)
+    {
+        var (observed, image) = await ObserveAsync(result, window, refusedWindow, observe, withObserved, desktopState, windows,
+            cancellationToken, before, withChanges).ConfigureAwait(false);
+        return ToolImages.Create(observed, image, isError: !success, ToolJson.SerializerOptions);
+    }
+
+    /// <summary>
+    /// <paramref name="result"/> with the observation <see cref="ResultAsync{T}"/> returns, and with 'screenshot' the capture
+    /// apart, for a tool that shapes its own result (run_steps).
+    /// </summary>
+    internal static async Task<(T Result, EncodedImage? Image)> ObserveAsync<T>(
+        T result, long window, bool refusedWindow, ObserveMode observe, Func<T, DesktopState, T> withObserved,
         IDesktopStateService? desktopState, IWindowService? windows, CancellationToken cancellationToken,
         ObservationBaseline? before = null, Func<T, ObservedChanges, T>? withChanges = null)
     {
         ArgumentNullException.ThrowIfNull(withObserved);
         if (observe == ObserveMode.None || desktopState == null || (observe == ObserveMode.Changes && (before == null || withChanges == null)))
         {
-            return ToolImages.Create(result, null, isError: !success, ToolJson.SerializerOptions);
+            return (result, null);
         }
 
         if (observe == ObserveMode.Changes)
         {
-            return ToolImages.Create(await ChangesAsync(result, window, refusedWindow, before!, withObserved, withChanges!, desktopState,
-                windows, cancellationToken).ConfigureAwait(false), null, isError: !success, ToolJson.SerializerOptions);
+            return (await ChangesAsync(result, window, refusedWindow, before!, withObserved, withChanges!, desktopState,
+                windows, cancellationToken).ConfigureAwait(false), null);
         }
 
         var include = observe == ObserveMode.Screenshot
@@ -121,7 +144,7 @@ public static class ActionObservation
             : DesktopStateRequest.DefaultInclude;
         var snapshot = await desktopState.GetStateAsync(DesktopStateTools.Request(Observed(window, refusedWindow, windows), include),
             cancellationToken).ConfigureAwait(false);
-        return ToolImages.Create(withObserved(result, snapshot.State), snapshot.Image, isError: !success, ToolJson.SerializerOptions);
+        return (withObserved(result, snapshot.State), snapshot.Image);
     }
 
     /// <summary>

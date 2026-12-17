@@ -165,7 +165,7 @@ public record StepOutcome(
 /// <param name="Warning">
 /// Takeover detection (roadmap M7.4, TakeoverMessages.For): with HELMSMAN_TAKEOVER_DETECTION=warn, the user used the keyboard or
 /// mouse during the run; with warn or stop, detection did not work for all or part of the run, so the user's input was not
-/// watched then. Null otherwise.
+/// watched then; or the run's observation was left out or could not be made. Null otherwise.
 /// </param>
 public record RunStepsResult(
     bool Success,
@@ -177,4 +177,17 @@ public record RunStepsResult(
     string? ErrorCode = null,
     string? Error = null,
     string? Warning = null
-);
+)
+{
+    /// <summary>
+    /// observe 'state' or 'screenshot': get_desktop_state's observation of the run's window (else of the window in front)
+    /// after the last step that ran, as the action tools return it; null otherwise.
+    /// </summary>
+    public DesktopState? Observed { get; init; }
+
+    /// <summary>
+    /// observe 'changes': what changed in the run's window from just before the first step to just after the last step that
+    /// ran, as the action tools return it; null otherwise.
+    /// </summary>
+    public ObservedChanges? Changes { get; init; }
+}

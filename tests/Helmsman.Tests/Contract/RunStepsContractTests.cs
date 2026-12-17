@@ -470,4 +470,103 @@ public class RunStepsContractTests
              InputGateToolFilter.SelfGatedTools.Contains(tool)).Should().BeTrue("{0} is on a gate list the lease covers", tool);
         }
     }
+
+    [Theory]
+    [InlineData("state")]
+    [InlineData("changes")]
+    public async Task Observe_ReadsTheRunsWindowOnceAfterTheLastStep(string observe)
+    {
+        // Arrange
+        using var services = new ContractServices(ContractMode.Typical);
+        await using var server = await StartAsync(services);
+        var args = Run(FormFill);
+        args["observe"] = observe;
+
+        // Act
+        var result = await server.CallToolAsync("run_steps", args);
+
+        // Assert - changes also read the window once before the first step
+        result.IsError.Should().NotBe(true, Text(result));
+        var body = Body(result);
+        if (observe == "state")
+        {
+            body["observed"]!["windowHandle"]!.GetValue<long>().Should().Be(Notepad);
+            body.ContainsKey("changes").Should().BeFalse();
+        }
+        else
+        {
+            body["changes"]!["changed"]!.GetValue<bool>().Should().BeFalse("the mocked window does not change");
+            body.ContainsKey("observed").Should().BeFalse();
+        }
+
+        services.UiElements.Verify(u => u.GetUIElementsAsync((nint)Notepad, It.IsAny<int>(), It.IsAny<UIElementFilter?>(),
+            It.IsAny<IProgress<OperationProgress>?>(), It.IsAny<CancellationToken>()), Times.Exactly(observe == "state" ? 1 : 2));
+    }
+
+    [Fact]
+    public async Task Observe_AlsoFollowsAFailedStep()
+    {
+        // Arrange
+        using var services = new ContractServices(ContractMode.Typical);
+        services.Input.Setup(i => i.TypeTextAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<InputTarget>(), It.IsAny<bool>(),
+                It.IsAny<TextControlChars?>(), It.IsAny<TextInputMethod>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("boom"));
+        await using var server = await StartAsync(services);
+        var args = Run(FormFill);
+        args["observe"] = "changes";
+
+        // Act
+        var result = await server.CallToolAsync("run_steps", args);
+
+        // Assert
+        result.IsError.Should().BeTrue();
+        var body = Body(result);
+        body["stoppedBy"]!.GetValue<string>().Should().Be("stepFailed");
+        body["changes"]!["changed"]!.GetValue<bool>().Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ObserveScreenshot_TakesOneOfTheTwoImages()
+    {
+        // Arrange
+        using var services = new ContractServices(ContractMode.Typical);
+        await using var server = await StartAsync(services);
+        var args = Run("""
+            [
+              { "tool": "capture_window", "return": true },
+              { "tool": "capture_window", "return": true },
+              { "tool": "capture_window" }
+            ]
+            """);
+        args["observe"] = "screenshot";
+
+        // Act
+        var result = await server.CallToolAsync("run_steps", args);
+
+        // Assert - the last step's capture and the observation's; the steps' own text is still all there
+        result.IsError.Should().NotBe(true, Text(result));
+        result.Content.OfType<ImageContentBlock>().Should().HaveCount(StepRunner.MaxImages);
+        var body = Body(result);
+        body["observed"]!["screenshot"].Should().NotBeNull();
+        body["steps"]!.AsArray().Select(s => s!["result"] != null).Should().Equal(true, true, true);
+    }
+
+    [Fact]
+    public async Task Observe_ThatCannotBeHonoured_RefusesTheRun_NothingWasDone()
+    {
+        // Arrange - without get_desktop_state served there is no observation
+        using var services = new ContractServices(ContractMode.Typical);
+        var toolsets = ToolsetSelection.FromEnvironment(name => name == "HELMSMAN_EXCLUDE_TOOLS" ? "get_desktop_state" : null, Toolsets.Server);
+        await using var server = await StartAsync(services, toolsets);
+        var args = Run(FormFill);
+        args["observe"] = "state";
+
+        // Act
+        var result = await server.CallToolAsync("run_steps", args);
+
+        // Assert
+        result.IsError.Should().BeTrue();
+        Text(result).Should().Contain("Nothing was done");
+        services.ElementActions.Verify(a => a.ActAsync(It.IsAny<ElementActionRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
 }
