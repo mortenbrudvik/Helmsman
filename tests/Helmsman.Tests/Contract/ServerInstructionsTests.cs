@@ -167,6 +167,26 @@ public partial class ServerInstructionsTests
     }
 
     [Fact]
+    public void WithoutAnyToolThatActs_TheInstructions_DropTheErrorCodesOnlyActsGet()
+    {
+        // A read-only server sends no input, so its refusals for elevated windows and key chords never come
+        var rules = ServerIdentity.InstructionsWithout([.. ObservingTools, "mouse_move", "scroll", "file_dialog"]);
+
+        rules.Should().NotContain("TargetElevated").And.NotContain("DestructiveChordNeedsTarget");
+        rules.Should().Contain("BlockedByModal").And.Contain("TargetDeniedByPolicy");
+    }
+
+    [Fact]
+    public void WithElementActionAlone_TheInstructions_KeepTargetElevated_ButNotTheChordRule()
+    {
+        // element_action is refused for an elevated window too; only the chord tools can send a chord that closes
+        var rules = ServerIdentity.InstructionsWithout(
+            [.. ObservingTools.Where(tool => tool != "element_action"), "mouse_move", "scroll", "file_dialog"]);
+
+        rules.Should().Contain("TargetElevated").And.NotContain("DestructiveChordNeedsTarget");
+    }
+
+    [Fact]
     public void WithOneToolThatActs_AndGetDesktopState_TheInstructions_KeepTheObserveAdvice()
     {
         var rules = ServerIdentity.InstructionsWithout(ObservingTools.Where(tool => tool != "element_action").ToList());

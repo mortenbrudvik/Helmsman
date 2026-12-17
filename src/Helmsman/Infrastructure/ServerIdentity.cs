@@ -54,6 +54,8 @@ public static partial class ServerIdentity
     /// Three rules name no tool but need some: observe advice needs get_desktop_state's read and a tool that takes observe,
     /// "check before you type" a typing tool, and the refMoved rule element_action, the one tool that acts by ref; that rule
     /// names whichever served tool finds the element again. Without element_action the observe advice offers no refs to act on.
+    /// Two error codes come only from acts: TargetElevated goes when no tool that acts is served, and
+    /// DestructiveChordNeedsTarget when no tool that sends key chords is.
     /// </remarks>
     public static string InstructionsWithout(IReadOnlyCollection<string> missingTools)
     {
@@ -69,6 +71,12 @@ public static partial class ServerIdentity
         var lines = new List<string>();
         foreach (var instruction in InstructionLines)
         {
+            if ((ActingTools.All(Gone) && instruction.StartsWith("- TargetElevated:", StringComparison.Ordinal)) ||
+                (ChordTools.All(Gone) && instruction.StartsWith("- DestructiveChordNeedsTarget:", StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
             var line = observes ? instruction : instruction.Replace($" with {ObserveChanges}", "", StringComparison.Ordinal);
             if (Gone("element_action"))
             {
@@ -117,6 +125,12 @@ public static partial class ServerIdentity
     /// <summary>The tools that take observe 'changes'.</summary>
     private static readonly string[] ObservingTools =
         ["element_action", "mouse_click", "drag", "type_text", "send_keys", "press_keys", "respond_to_dialog", "run_steps"];
+
+    /// <summary>The tools that act on a window, and are refused for one that runs as administrator.</summary>
+    private static readonly string[] ActingTools = [.. ObservingTools, "mouse_move", "scroll", "file_dialog"];
+
+    /// <summary>The tools that send key chords.</summary>
+    private static readonly string[] ChordTools = ["send_keys", "press_keys", "run_steps"];
 
     /// <summary>The tools that type into the window in front.</summary>
     private static readonly string[] TypingTools = ["type_text", "send_keys", "press_keys"];
