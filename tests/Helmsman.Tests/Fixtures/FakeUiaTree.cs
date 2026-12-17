@@ -238,6 +238,12 @@ public sealed class FakeUiaTree : IUiaTree
         return fake.Value;
     }
 
+    public bool TryReadValue(IUiaNode node, out string? value)
+    {
+        value = ReadValue(node);
+        return !Fake(node).ValuePatternMissing;
+    }
+
     public bool? ReadIsModal(IUiaNode node)
     {
         var fake = Fake(node);
@@ -657,6 +663,9 @@ public sealed class FakeUiaNode : IUiaNode
 
     /// <summary>Thrown by <see cref="FakeUiaTree.ReadValue"/> for this node, as a value read of an element that vanished.</summary>
     public Exception? ValueException { get; set; }
+
+    /// <summary>The node announces the Value pattern, but <see cref="FakeUiaTree.TryReadValue"/> finds no pattern object.</summary>
+    public bool ValuePatternMissing { get; set; }
 
     /// <summary>The Window pattern's IsModal, or null when the node has no Window pattern.</summary>
     public bool? IsModal { get; init; }

@@ -404,6 +404,18 @@ public sealed class UiaTree : IUiaTree
     }
 
     /// <inheritdoc />
+    public bool TryReadValue(IUiaNode node, out string? value)
+    {
+        var element = Unwrap(node);
+        var (read, current) = Translate(() =>
+            element.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern) && pattern is ValuePattern valuePattern
+                ? (true, valuePattern.Current.Value)
+                : (false, (string?)null));
+        value = current;
+        return read;
+    }
+
+    /// <inheritdoc />
     public string? ReadValue(IUiaNode node)
     {
         var element = Unwrap(node);

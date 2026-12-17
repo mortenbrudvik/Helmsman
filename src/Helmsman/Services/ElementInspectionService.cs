@@ -405,12 +405,14 @@ public class ElementInspectionService : IElementInspectionService
         }
     }
 
-    /// <summary>The node's value, and whether it was read: false when the provider refused it.</summary>
+    /// <summary>
+    /// The node's value, and whether it was read: false when the provider refused it or gave no Value pattern object.
+    /// </summary>
     private (bool Read, string? Value) TryReadValue(IUiaNode node)
     {
         try
         {
-            return (true, _tree.ReadValue(node));
+            return _tree.TryReadValue(node, out var value) ? (true, value) : (false, null);
         }
         catch (Exception)
         {

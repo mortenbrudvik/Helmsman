@@ -975,6 +975,42 @@ public class Uia3TreeTests
     }
 
     [Fact]
+    public void TryReadValue_WhenTheValuePatternCannotBeObtained_SaysItWasNotRead()
+    {
+        // Arrange - an announced pattern whose object the provider does not give: not the empty value
+        var sut = CreateSut();
+        var edit = new Mock<IUIAutomationElement>();
+        var node = NodeOf(sut, edit);
+        edit.Setup(e => e.GetCurrentPattern(UiaIds.ValuePattern)).Returns(null!);
+
+        // Act
+        var read = ((IUiaTree)sut).TryReadValue(node, out var value);
+
+        // Assert
+        read.Should().BeFalse();
+        value.Should().BeNull();
+    }
+
+    [Fact]
+    public void TryReadValue_OfAnObtainedPatternWithNoValue_ReadsTheEmptyValue()
+    {
+        // Arrange
+        var sut = CreateSut();
+        var edit = new Mock<IUIAutomationElement>();
+        var node = NodeOf(sut, edit);
+        var pattern = new Mock<IUIAutomationValuePattern>();
+        pattern.SetupGet(p => p.CurrentValue).Returns((string)null!);
+        edit.Setup(e => e.GetCurrentPattern(UiaIds.ValuePattern)).Returns(pattern.Object);
+
+        // Act
+        var read = ((IUiaTree)sut).TryReadValue(node, out var value);
+
+        // Assert
+        read.Should().BeTrue();
+        value.Should().BeNull();
+    }
+
+    [Fact]
     public void ReadIsModal_ReadsTheWindowPattern()
     {
         // Arrange

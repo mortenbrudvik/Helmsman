@@ -158,6 +158,22 @@ public class ElementInspectionServiceTests
     }
 
     [Fact]
+    public async Task GetFocusedElement_OfAnEditWhoseValuePatternCannotBeObtained_HasNoHash()
+    {
+        // Arrange - the pattern is announced, but the provider gives no pattern object: the value was not read
+        _tree.Focused = BuildForm(new FakeUiaNode("Edit", "Name")
+        {
+            ProcessId = 4242, ActionPatterns = ["Value"], Value = null, ValuePatternMissing = true
+        });
+
+        // Act
+        var result = await CreateSut().GetFocusedElementAsync(Timeout);
+
+        // Assert
+        result.Element!.ValueHash.Should().BeNull();
+    }
+
+    [Fact]
     public async Task GetFocusedElement_OfAnEditWhoseValueCannotBeRead_HasNoHash()
     {
         // Arrange

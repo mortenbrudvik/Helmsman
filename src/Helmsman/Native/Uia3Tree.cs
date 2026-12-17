@@ -360,6 +360,14 @@ public sealed class Uia3Tree : IUiaTree
     public string? ReadValue(IUiaNode node) => GetPattern<IUiaValuePattern>(node)?.Value;
 
     /// <inheritdoc />
+    public bool TryReadValue(IUiaNode node, out string? value)
+    {
+        var pattern = GetPattern<IUiaValuePattern>(node);
+        value = pattern?.Value;
+        return pattern != null;
+    }
+
+    /// <inheritdoc />
     public bool? ReadIsModal(IUiaNode node)
     {
         var element = Unwrap(node);

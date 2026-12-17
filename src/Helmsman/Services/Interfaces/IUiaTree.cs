@@ -115,6 +115,17 @@ public interface IUiaTree
     string? ReadValue(IUiaNode node);
 
     /// <summary>
+    /// The node's value through the Value pattern, as <see cref="ReadValue"/> reads it, and whether it was read: false when
+    /// the node has no Value pattern object to read (one it announces but the provider does not give), so that an empty value
+    /// is not taken for one that was never read. Never call this for a password field.
+    /// </summary>
+    bool TryReadValue(IUiaNode node, out string? value)
+    {
+        value = ReadValue(node);
+        return true;
+    }
+
+    /// <summary>
     /// Whether the node is a modal window (its Window pattern's IsModal), such as a dialog drawn inside its app's window;
     /// null when the node has no Window pattern. Only reads.
     /// </summary>
