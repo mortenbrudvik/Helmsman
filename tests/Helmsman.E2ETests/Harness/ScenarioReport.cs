@@ -10,7 +10,7 @@ namespace Helmsman.E2ETests.Harness;
 /// <summary>
 /// One scenario's measures (roadmap M7.6): whether it reached its goal, how many tool calls it took, how long it took, and how
 /// much the server sent back (text in bytes and estimated tokens, at 4 bytes per token as ToolPayloadBudgetTests counts them,
-/// and the images).
+/// and the images), and how long each call took (<see cref="CallTimes"/>, null in runs written before it was measured).
 /// </summary>
 public sealed record ScenarioMeasure(
     string Name,
@@ -21,7 +21,14 @@ public sealed record ScenarioMeasure(
     long TextBytes,
     long TextTokens,
     int Images,
-    string? Error = null);
+    string? Error = null)
+{
+    /// <summary>Each call in order, with its wall time from the client's side.</summary>
+    public IReadOnlyList<ScenarioCall>? CallTimes { get; init; }
+}
+
+/// <summary>One tool call of a scenario and its wall time in milliseconds, measured around the MCP call.</summary>
+public sealed record ScenarioCall(string Tool, long WallMs);
 
 /// <summary>A run of scenarios, as written to its JSON file.</summary>
 public sealed record ScenarioRun(DateTimeOffset StartedAt, string ServerVersion, IReadOnlyList<ScenarioMeasure> Scenarios);
@@ -42,10 +49,15 @@ public sealed class ScenarioRecorder(InProcessMcpServer server, ITestOutputHelpe
 
     public int Images { get; private set; }
 
+    /// <summary>Each call so far, with its wall time.</summary>
+    public List<ScenarioCall> CallTimes { get; } = [];
+
     /// <summary>Calls <paramref name="tool"/> and returns its JSON result; a failed call (isError) is counted and returned too.</summary>
     public async Task<JsonObject> CallAsync(string tool, Dictionary<string, object?> arguments)
     {
+        var watch = Stopwatch.StartNew();
         var result = await server.CallToolAsync(tool, arguments, CallTimeout);
+        CallTimes.Add(new ScenarioCall(tool, watch.ElapsedMilliseconds));
         Calls++;
         if (result.IsError == true)
         {
@@ -122,17 +134,25 @@ public sealed class ScenarioReport : IDisposable
         }
 
         var measure = new ScenarioMeasure(name, success, recorder.Calls, recorder.FailedCalls, watch.ElapsedMilliseconds,
-            recorder.TextBytes, recorder.TextBytes / 4, recorder.Images, error);
-        lock (_lock)
+            recorder.TextBytes, recorder.TextBytes / 4, recorder.Images, error)
         {
-            _measures.Add(measure);
-        }
-
+            CallTimes = [.. recorder.CallTimes]
+        };
+        Record(measure);
         output.WriteLine(Describe(measure, Previous?.Scenarios.FirstOrDefault(s => s.Name == name)));
         return measure;
     }
 
-    /// <summary>One line: the measure, and how it changed since the previous run.</summary>
+    /// <summary>Adds <paramref name="measure"/> to the run written on <see cref="Dispose"/>.</summary>
+    public void Record(ScenarioMeasure measure)
+    {
+        lock (_lock)
+        {
+            _measures.Add(measure);
+        }
+    }
+
+    /// <summary>One line: the measure, how it changed since the previous run, and each call's wall time.</summary>
     public static string Describe(ScenarioMeasure now, ScenarioMeasure? before)
     {
         static string Change(long current, long? previous) =>
@@ -141,7 +161,10 @@ public sealed class ScenarioReport : IDisposable
         return $"Scenario {now.Name}: {(now.Success ? "reached its goal" : "FAILED" + (now.Error is { } e ? $" ({e})" : string.Empty))}, " +
                $"{now.Calls} calls{Change(now.Calls, before?.Calls)}, {now.FailedCalls} failed, {now.WallMs} ms{Change(now.WallMs, before?.WallMs)}, " +
                $"about {now.TextTokens} tokens of text{Change(now.TextTokens, before?.TextTokens)}, {now.Images} images" +
-               (before == null ? " (no previous run)" : before.Success != now.Success ? $" (was {(before.Success ? "a success" : "a failure")})" : string.Empty);
+               (before == null ? " (no previous run)" : before.Success != now.Success ? $" (was {(before.Success ? "a success" : "a failure")})" : string.Empty) +
+               (now.CallTimes is { Count: > 0 } calls
+                   ? "; calls: " + string.Join(", ", calls.Select(c => $"{c.Tool} {c.WallMs} ms"))
+                   : string.Empty);
     }
 
     /// <summary>Writes the run, when it measured anything.</summary>

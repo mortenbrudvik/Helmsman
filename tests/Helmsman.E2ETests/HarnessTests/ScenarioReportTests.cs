@@ -35,6 +35,17 @@ public class ScenarioReportTests : IDisposable
     }
 
     [Fact]
+    public void Describe_NamesEachCallWithItsWallTime()
+    {
+        var measure = Measure("form_fill", calls: 2) with
+        {
+            CallTimes = [new ScenarioCall("focus_window", 40), new ScenarioCall("element_action", 310)]
+        };
+
+        ScenarioReport.Describe(measure, before: null).Should().Contain("focus_window 40 ms, element_action 310 ms");
+    }
+
+    [Fact]
     public void Describe_WithoutAPreviousRun_SaysSo_AndAFailureShowsIt()
     {
         ScenarioReport.Describe(Measure("calc"), before: null).Should().Contain("no previous run");
@@ -60,5 +71,18 @@ public class ScenarioReportTests : IDisposable
         second.Previous.Should().NotBeNull();
         second.Previous!.ServerVersion.Should().Be("2.5.0");
         second.Previous.Scenarios.Should().ContainSingle().Which.Calls.Should().Be(8);
+    }
+
+    [Fact]
+    public void ARun_WritesEachCallsWallTime_InItsJson()
+    {
+        var report = new ScenarioReport();
+        report.Record(Measure("calc", calls: 1) with { CallTimes = [new ScenarioCall("run_steps", 812)] });
+
+        report.Dispose();
+
+        var written = File.ReadAllText(report.WrittenTo!);
+        written.Should().Contain("\"callTimes\"").And.Contain("\"tool\": \"run_steps\"").And.Contain("\"wallMs\": 812");
+        ScenarioReport.LoadNewest(_folder)!.Scenarios.Single().CallTimes.Should().ContainSingle().Which.WallMs.Should().Be(812);
     }
 }
