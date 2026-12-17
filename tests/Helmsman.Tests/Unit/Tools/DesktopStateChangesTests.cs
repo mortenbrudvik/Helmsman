@@ -219,17 +219,52 @@ public class DesktopStateChangesTests
     }
 
     [Fact]
-    public void Compare_ATextPaneWithLinesInside_IsRead_NothingDiffers_IsUnchanged()
+    public void Compare_ATextPaneWithTextLinesInside_IsRead_NothingDiffers_IsUnchanged()
     {
-        // A web page's document: its content shows as the lines inside it, which are compared
-        const string page = "w1e1 Window 'Browser' @0,0 800x600\n  w1e2 Document 'Page' @0,30 800x570\n    w1e3 Link 'Home' @10,40 60x20";
+        // A web page's document: its content shows as the text lines inside it, which are compared
+        const string page = "w1e1 Window 'Browser' @0,0 800x600\n  w1e2 Document 'Page' @0,30 800x570\n" +
+                            "    w1e3 Hyperlink 'Home' @10,40 60x20\n      w1e4 Text 'Home' @10,40 60x20";
         var pane = new ElementStamp { TextUnread = true };
+        var text = new ElementStamp(TextOnly: true);
 
-        var changes = DesktopStateChanges.Compare(Stamped(page, new ElementStamp(), pane, new ElementStamp()),
-            Stamped(page, new ElementStamp(), pane, new ElementStamp()), beforeWindowGone: false);
+        var changes = DesktopStateChanges.Compare(Stamped(page, new ElementStamp(), pane, new ElementStamp(), text),
+            Stamped(page, new ElementStamp(), pane, new ElementStamp(), text), beforeWindowGone: false);
 
         Assert.False(changes.Changed);
         Assert.Null(changes.Warning);
+    }
+
+    [Theory]
+    [InlineData("    w1e3 Hyperlink 'Terms' @10,40 60x20")]
+    [InlineData("    w1e3 ScrollBar 'Vertical' @780,30 20x570\n      w1e4 Button 'Line down' @780,580 20x20\n" +
+                "      w1e5 Text 'Position' @780,50 20x20")]
+    public void Compare_ATextPaneWithNoTextLineInside_IsNotRead_NothingDiffers_IsUnknownNotUnchanged(string inside)
+    {
+        // A rich text box holding a link, a document with its scroll bar: neither shows the text
+        var page = "w1e1 Window 'Editor' @0,0 800x600\n  w1e2 Document 'Notes' @0,30 800x570\n" + inside;
+        var stamps = new ElementStamp?[] { new(), new() { TextUnread = true } }
+            .Concat(inside.Split('\n')
+                .Select(l => (ElementStamp?)new ElementStamp(TextOnly: l.Contains(" Text ", StringComparison.Ordinal))))
+            .ToArray();
+
+        var changes = DesktopStateChanges.Compare(Stamped(page, stamps), Stamped(page, stamps), beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Equal(TextUnseen, changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_AFocusedDocumentWithOnlyALinkInside_IsNotRead_NothingDiffers_IsUnknownNotUnchanged()
+    {
+        const string page = "w1e1 Window 'Editor' @0,0 800x600\n  w1e2 Document 'Notes' @0,30 800x570\n" +
+                            "    w1e3 Hyperlink 'Terms' @10,40 60x20";
+        var focus = Focus("w1e2", "Document", "Notes", null) with { ContentUnread = true };
+
+        var changes = DesktopStateChanges.Compare(Read(page) with { Focus = focus }, Read(page) with { Focus = focus },
+            beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Equal(TextUnseen, changes.Warning);
     }
 
     [Fact]
@@ -246,14 +281,16 @@ public class DesktopStateChangesTests
     }
 
     [Fact]
-    public void Compare_AFocusedDocumentWithLinesInside_IsRead_NothingDiffers_IsUnchanged()
+    public void Compare_AFocusedDocumentWithTextLinesInside_IsRead_NothingDiffers_IsUnchanged()
     {
-        // A focused web page: no value, but its content is the lines inside it
-        const string page = "w1e1 Window 'Browser' @0,0 800x600\n  w1e2 Document 'Page' @0,30 800x570\n    w1e3 Link 'Home' @10,40 60x20";
+        // A focused web page: no value, but its content is the text lines inside it
+        const string page = "w1e1 Window 'Browser' @0,0 800x600\n  w1e2 Document 'Page' @0,30 800x570\n" +
+                            "    w1e3 Text 'Welcome' @10,40 60x20";
         var focus = Focus("w1e2", "Document", "Page", null) with { ContentUnread = true };
+        var stamps = new ElementStamp?[] { new(), new(), new(TextOnly: true) };
 
-        var changes = DesktopStateChanges.Compare(Read(page) with { Focus = focus }, Read(page) with { Focus = focus },
-            beforeWindowGone: false);
+        var changes = DesktopStateChanges.Compare(Stamped(page, stamps) with { Focus = focus },
+            Stamped(page, stamps) with { Focus = focus }, beforeWindowGone: false);
 
         Assert.False(changes.Changed);
         Assert.Null(changes.Warning);
@@ -284,6 +321,88 @@ public class DesktopStateChangesTests
 
         Assert.False(changes.Changed);
         Assert.Null(changes.Warning);
+    }
+
+    private static DesktopState WithoutFocus(DesktopState state, string errorCode) =>
+        state with { Focus = null, Errors = [new DesktopStateError("focus", errorCode, "The focus was not read.")] };
+
+    [Theory]
+    [InlineData("OperationTimedOut")]
+    [InlineData("ElementNotFound")]
+    public void Compare_FocusInAPasswordField_ThenNoFocusRead_NothingDiffers_IsUnknownNotUnchanged(string errorCode)
+    {
+        // type_text into a login form's password box, and the read after it gets no focus: the typing cannot be seen
+        var focus = Focus("w1e2", "Edit", "Pin", null, password: true);
+
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = focus }, WithoutFocus(Read(Form), errorCode),
+            beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Contains("password", changes.Warning, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Compare_FocusOnUnreadText_ThenTheFocusReadFails_NothingDiffers_IsUnknownNotUnchanged()
+    {
+        var focus = Focus("w1e2", "Pane", "Terminal", null) with { ContentUnread = true };
+
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = focus }, WithoutFocus(Read(Form), "OperationTimedOut"),
+            beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Equal(TextUnseen, changes.Warning);
+    }
+
+    [Theory]
+    [InlineData("OperationTimedOut")]
+    [InlineData("OperationException")]
+    public void Compare_TheFocusReadFails_InAWindowWithAPasswordField_NothingDiffers_IsUnknownNotUnchanged(string errorCode)
+    {
+        // The focus may be in the password field: a read that failed cannot say it is not
+        var stamps = new ElementStamp?[] { new(), new() { IsPassword = true }, new(), new() };
+
+        var changes = DesktopStateChanges.Compare(WithoutFocus(Stamped(Form, stamps), errorCode),
+            WithoutFocus(Stamped(Form, stamps), errorCode), beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Contains("password", changes.Warning, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Compare_NothingHasTheFocus_InAWindowWithAPasswordField_NothingDiffers_IsUnchanged()
+    {
+        var stamps = new ElementStamp?[] { new(), new() { IsPassword = true }, new(), new() };
+
+        var changes = DesktopStateChanges.Compare(WithoutFocus(Stamped(Form, stamps), "ElementNotFound"),
+            WithoutFocus(Stamped(Form, stamps), "ElementNotFound"), beforeWindowGone: false);
+
+        Assert.False(changes.Changed);
+        Assert.Null(changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_TheFocusReadFails_InAWindowWithoutPasswordOrUnreadText_NothingDiffers_IsUnchanged()
+    {
+        var changes = DesktopStateChanges.Compare(WithoutFocus(Read(Form), "OperationTimedOut"),
+            WithoutFocus(Read(Form), "OperationTimedOut"), beforeWindowGone: false);
+
+        Assert.False(changes.Changed);
+        Assert.Null(changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_FocusInAPasswordFieldOfAPopupOfTheWindow_NothingDiffers_IsUnknownNotUnchanged()
+    {
+        // A dialog owned by the window has a top-level window of its own, which the read lists among the window's popups
+        const long dialog = 0x2B0C;
+        var popup = new ActivePopup(null, dialog, PopupKind.Dialog, "Sign in", "#32770", 4242, "notepad", Window, null);
+        var focus = Focus("w2e1", "Edit", "Pin", null, password: true) with { WindowHandle = dialog };
+
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = focus, Popups = [popup] },
+            Read(Form) with { Focus = focus, Popups = [popup] }, beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Contains("password", changes.Warning, StringComparison.Ordinal);
     }
 
     [Fact]

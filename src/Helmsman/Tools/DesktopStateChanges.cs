@@ -72,21 +72,26 @@ public static partial class DesktopStateChanges
         var closed = beforePopups.Where(b => afterPopups.All(p => p.Handle != b.Handle)).Select(b => b.Handle).ToList();
 
         // What the reads cannot show: a password's value and the text of a terminal or a document are never read, and a value
-        // read in one of them only is no change. The focus is read across the desktop: in another window it tells nothing
-        // about this one
+        // read in one of them only is no change. The focus is read across the desktop: in another window than this one or its
+        // popups it tells nothing about this one
+        var windows = beforePopups.Concat(afterPopups).Select(p => p.Handle).Append(after.WindowHandle).ToHashSet();
+        bool InWindow(DesktopFocus at) => at.WindowHandle is not { } focusWindow || windows.Contains(focusWindow);
+
+        // Content that only the Text pattern shows is unread, unless it shows as text lines inside the element, as a web page's does
+        bool Unread(DesktopFocus at) => at.ContentUnread && !ShowsText(afterLines, at.Ref) && !ShowsText(beforeLines, at.Ref);
+
         string? focus = null;
         bool? valueChanged = null;
         string? unseen = null;
         if (after.Focus is { } now)
         {
-            var inWindow = now.WindowHandle is not { } focusWindow || focusWindow == after.WindowHandle;
             if (before.Focus is not { } was || !SameElement(was, now))
             {
                 focus = FocusLine(now);
             }
             else if (now.IsPassword == true || was.IsPassword == true)
             {
-                unseen = inWindow ? PasswordUnseen : null;
+                unseen = InWindow(now) ? PasswordUnseen : null;
             }
             else if (now.ValueStamp is { } nowValue && was.ValueStamp is { } wasValue)
             {
@@ -96,12 +101,15 @@ public static partial class DesktopStateChanges
             {
                 unseen = StatesUnseen;
             }
-            else if ((now.ContentUnread || was.ContentUnread) && inWindow &&
-                     !afterLines.Any(l => l.HasLines && l.Ref != null && l.Ref == now.Ref))
+            else if ((Unread(now) || Unread(was)) && InWindow(now))
             {
-                // Unless its content shows as the lines inside it, as a web page's does
                 unseen = TextUnseen;
             }
+        }
+        else if (before.Focus is { } was && InWindow(was) && (was.IsPassword == true || Unread(was)))
+        {
+            // The read after has no focus: what was typed into the element focused before cannot be seen
+            unseen = was.IsPassword == true ? PasswordUnseen : TextUnseen;
         }
 
         var truncated = before.Elements?.Truncated == true || after.Elements?.Truncated == true ? true : (bool?)null;
@@ -183,8 +191,9 @@ public static partial class DesktopStateChanges
         var lines = beforeLines.Concat(afterLines).ToList();
         unseen ??= truncated == true ? TruncatedUnseen
             : actedOn != null && lines.Any(l => l.Ref == actedOn && l.Stamp is { IsPassword: true }) ? PasswordUnseen
+            : (FocusUnknown(before) || FocusUnknown(after)) && lines.Any(l => l.Stamp is { IsPassword: true }) ? PasswordFocusUnknown
             : lines.Any(l => l.Stamp is not { StatesRead: true }) ? StatesUnseen
-            : lines.Any(l => l.Stamp is { TextUnread: true } && !l.HasLines) ? TextUnseen
+            : TextUnreadIn(beforeLines) || TextUnreadIn(afterLines) ? TextUnseen
             : null;
         return unseen != null ? changes with { Changed = null, Warning = unseen } : changes;
     }
@@ -192,6 +201,67 @@ public static partial class DesktopStateChanges
     /// <summary>Why nothing differing does not mean that nothing changed: the action was on, or the focus is in, a password field.</summary>
     private const string PasswordUnseen =
         "changed is null: nothing differs, but the focus is in, or the action was on, a password field, whose value is never read.";
+
+    /// <summary>Why nothing differing does not mean that nothing changed: the focus may be in a password field.</summary>
+    private const string PasswordFocusUnknown =
+        "changed is null: nothing differs, but the focus could not be read and the window has a password field, whose value is " +
+        "never read.";
+
+    /// <summary>
+    /// True when <paramref name="state"/>'s focus read failed or ran out of time, so it cannot say where the focus is; not
+    /// when no element has the focus, nor when it is in a window the read refuses (another app's, or the agent's own). A
+    /// comparison read always reads the focus, and one it does not hold always comes with its error.
+    /// </summary>
+    private static bool FocusUnknown(DesktopState state) =>
+        state.Focus == null && state.Errors?.Any(e => e.Section == "focus" && e.ErrorCode is not (
+            nameof(UIElementErrorCode.ElementNotFound) or nameof(InputErrorCode.TargetDeniedByPolicy) or
+            nameof(InputErrorCode.TargetIsAgentHost))) == true;
+
+    /// <summary>True when an element of <paramref name="lines"/> has text that only the Text pattern shows, and no text line.</summary>
+    private static bool TextUnreadIn(List<Line> lines) =>
+        Enumerable.Range(0, lines.Count).Any(i => lines[i].Stamp is { TextUnread: true } && !ShowsText(lines, i));
+
+    /// <summary>True when the line of the element <paramref name="elementRef"/> has a text line inside it.</summary>
+    private static bool ShowsText(List<Line> lines, string? elementRef) =>
+        elementRef != null && lines.FindIndex(l => l.Ref == elementRef) is var at and >= 0 && ShowsText(lines, at);
+
+    /// <summary>
+    /// True when a text line (a text that is not interactable) lies inside the element of line <paramref name="at"/>: its
+    /// content shows in the read. Buttons, links and other controls do not show it, nor does what a scroll bar holds.
+    /// </summary>
+    private static bool ShowsText(List<Line> lines, int at)
+    {
+        var outer = lines[at];
+        var skipDeeperThan = int.MaxValue;
+        for (var i = at + 1; i < lines.Count && lines[i].Block == outer.Block && lines[i].Indent > outer.Indent; i++)
+        {
+            var line = lines[i];
+            if (line.Indent > skipDeeperThan)
+            {
+                continue;
+            }
+
+            skipDeeperThan = int.MaxValue;
+            if (ControlType(line) == "ScrollBar")
+            {
+                skipDeeperThan = line.Indent;
+            }
+            else if (line.TextOnly)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The line's control type: its first word after the ref.</summary>
+    private static string ControlType(Line line)
+    {
+        var text = line.Ref != null ? line.Identity[(line.Ref.Length + 1)..] : line.Identity;
+        var space = text.IndexOf(' ');
+        return space < 0 ? text : text[..space];
+    }
 
     /// <summary>Why nothing differing does not mean that nothing changed: an element's content is not a value.</summary>
     private const string TextUnseen =
@@ -411,7 +481,7 @@ public static partial class DesktopStateChanges
         }
 
         string? section = null;
-        var sectionStart = 0;
+        var block = 0;
         foreach (var raw in text.Split('\n'))
         {
             var line = raw.Trim();
@@ -423,7 +493,7 @@ public static partial class DesktopStateChanges
             if (line.StartsWith('#'))
             {
                 section = line;
-                sectionStart = lines.Count;
+                block++;
                 continue;
             }
 
@@ -431,14 +501,8 @@ public static partial class DesktopStateChanges
             var first = space < 0 ? line : line[..space];
             var elementRef = RefPattern().IsMatch(first) ? first : null;
             var bounds = BoundsPattern().Match(line);
-            var indent = raw.Length - raw.TrimStart().Length;
-            if (lines.Count > sectionStart && lines[^1].Indent < indent)
-            {
-                lines[^1] = lines[^1] with { HasLines = true };
-            }
-
             lines.Add(new Line(line, elementRef, bounds.Success ? line.Remove(bounds.Index, bounds.Length) : line,
-                bounds.Success ? bounds.Value : null, section) { Indent = indent });
+                bounds.Success ? bounds.Value : null, section) { Indent = raw.Length - raw.TrimStart().Length, Block = block });
         }
 
         // The stamps follow the lines one for one; a list that does not fit them is not used
@@ -501,8 +565,8 @@ public static partial class DesktopStateChanges
         /// <summary>How far the line was indented in the read.</summary>
         public int Indent { get; init; }
 
-        /// <summary>True when the next line of the read lies inside this one's element.</summary>
-        public bool HasLines { get; init; }
+        /// <summary>Which section of the read the line is in, counted from its start: lines inside an element share it.</summary>
+        public int Block { get; init; }
     }
 
     [GeneratedRegex(@"^w\d+e\d+$")]

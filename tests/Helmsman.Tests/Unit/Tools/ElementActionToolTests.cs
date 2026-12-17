@@ -627,6 +627,27 @@ public class ElementActionToolTests
         result.Payload<ElementActionResult>().Changes!.Changed.Should().Be(expected);
     }
 
+    [Fact]
+    public async Task ObserveChanges_SetValueOfAPasswordFieldFoundByName_NothingDiffers_IsUnknown()
+    {
+        // By window and name, with no ref given: the act's result names the element it acted on
+        var sut = CreateObservingSut();
+        var text = "w1e1 Window 'Sign in' @0,0 400x300\n  w1e7 Edit 'User' @10,10 200x20\n  w1e8 Edit 'Pin' @10,40 200x20";
+        var stamps = new ElementStamp?[] { new(), new(ValueHash: 1), new() { IsPassword = true } };
+        _desktopState.Setup(s => s.GetStateAsync(It.IsAny<DesktopStateRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((DesktopStateRequest request, CancellationToken _) => new DesktopStateSnapshot(
+                new DesktopState(true, request.Window ?? Handle, "Sign in", null, SessionLockState.Unlocked, null, null,
+                    new DesktopInputState(false), null, null, null,
+                    new DesktopElements(text, 3, false, null, ElementSearchScope.Window) { Stamps = stamps }, null, null, 9), null));
+        _actions.Setup(a => a.ActAsync(It.IsAny<ElementActionRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ElementActionResult(true, "set_value", "w1e8", Handle, ElementActionStatus.Done, ElementActionMethod.Value));
+
+        var result = await sut.ElementAction(ElementActionKind.SetValue, handle: Handle, name: "Pin", value: "x",
+            observe: ObserveMode.Changes);
+
+        result.Payload<ElementActionResult>().Changes!.Changed.Should().BeNull();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
