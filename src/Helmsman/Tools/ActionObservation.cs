@@ -73,8 +73,8 @@ public static class ActionObservation
     /// <summary>
     /// True for an error code that refuses the action before anything was sent: the input was paused, a modal dialog blocks
     /// the window, the window is elevated, denied or the agent's host, it is in menu mode or no window, the desktop cannot be
-    /// reached, the session is locked, or a closing chord needs a target. Such an action changed nothing, so observe 'changes'
-    /// makes no read after it.
+    /// reached, the session is locked, or a closing chord needs a target. No input was sent (some come after the window was
+    /// brought to the front), and observe 'changes' makes no read after it.
     /// </summary>
     public static bool RefusedBeforeActing(string? errorCode) => errorCode is
         nameof(InputErrorCode.PausedByUser) or nameof(InputErrorCode.BlockedByModal) or nameof(InputErrorCode.TargetElevated) or
