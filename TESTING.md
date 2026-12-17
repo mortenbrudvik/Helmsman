@@ -3534,8 +3534,9 @@ failing closed (`+click` warns that click is a tool 3.0.0 removed, not a toolset
 member is refused naming `monitor`, the three geometry batches of `windows-batch` are served only with `windows`, and get_server_info's `moved`. `Contract/ServerInfoToolContractTests` calls
 `get_server_info` over MCP (a real `ServerInfoService` over the contract services' mocked sources),
 `Unit/Services/ServerInfoServiceTests` checks the report and its warnings, and `Contract/ServerInstructionsTests`
-keeps the server instructions at 15 to 20 lines and under 3,000 characters, naming only tools the default serves; its
-Act rule names every input tool the default serves and lists exactly those.
+keeps the server instructions at 15 to 20 lines and within their token budget, naming only tools the default serves; its
+Act rule names every input tool the default serves and lists exactly those. `Contract/ToolsetContractTests` checks that
+under the `lean` preset they name no tool lean leaves out, except in the preset's note.
 
 ### Audit log and clipboard in tests
 

@@ -21,7 +21,27 @@ public partial class ServerInstructionsTests
     {
         Lines.Should().OnlyContain(line => line.Trim().Length > 0, "no blank lines; every line counts");
         Lines.Length.Should().BeInRange(15, 20);
-        ServerIdentity.Instructions.Length.Should().BeLessThan(3_000, "they sit in the agent's context for the whole session");
+    }
+
+    /// <summary>
+    /// The token budget of the instructions (bytes / <see cref="ToolSurface.BytesPerToken"/>, the estimate of the tool
+    /// budgets): they sit in the agent's context for the whole session. A ratchet, not a margin, at the measured size: 747
+    /// tokens (2,987 bytes), December 2026, when it replaced a cap of 3,000 characters; then 868 tokens (3,470 bytes) after
+    /// they taught the fast path: read once, act by name with ElementNotFound's candidates, trust observe 'changes', one
+    /// run_steps call for a known sequence, a screenshot only for what the element tree lacks (+121, of at most 150). When a
+    /// change adds a rule on purpose, raise it in the same change by what the failure message measures.
+    /// </summary>
+    private const int InstructionsTokenBudget = 868;
+
+    [Fact]
+    public void TheInstructions_StayWithinTheirTokenBudget()
+    {
+        var bytes = System.Text.Encoding.UTF8.GetByteCount(ServerIdentity.Instructions);
+        var tokens = ToolSurface.EstimatedTokens(bytes);
+
+        tokens.Should().BeLessThanOrEqualTo(InstructionsTokenBudget,
+            "every client gets the instructions for the whole session ({0} bytes, {1} tokens): say a rule shorter, or raise " +
+            "InstructionsTokenBudget on purpose", bytes, tokens);
     }
 
     [Theory]

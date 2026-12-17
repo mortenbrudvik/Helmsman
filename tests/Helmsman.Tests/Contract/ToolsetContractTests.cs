@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.RegularExpressions;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol;
@@ -13,8 +14,11 @@ namespace Helmsman.Tests.Contract;
 /// checked with fixture tools and a fixture catalog that has an opt-in toolset; the production catalog is checked
 /// against the tools the server serves. In-process servers; no production tool is called.
 /// </summary>
-public class ToolsetContractTests
+public partial class ToolsetContractTests
 {
+    [GeneratedRegex(@"\b[a-z]+(?:_[a-z]+)+\b")]
+    private static partial Regex SnakeCaseName();
+
     private static readonly ToolsetCatalog FixtureCatalog = new(
         "core",
         [
@@ -327,8 +331,8 @@ public class ToolsetContractTests
     [Fact]
     public async Task TheInstructions_TellTheAgentWhatTheUserTurnedOff()
     {
-        // The fixed instructions name focus_window, mouse_click and the other tools of the loop; when the user turned some of
-        // them off, a last line says so, so the agent skips those steps instead of looking for the tools
+        // The instructions name focus_window, mouse_click and the other tools of the loop; when the user turned some of them
+        // off, they leave those out and a last line says so, so the agent skips those steps instead of looking for the tools
         var selection = ToolsetSelection.FromEnvironment(
             name => name switch
             {
@@ -345,11 +349,40 @@ public class ToolsetContractTests
 
         var instructions = server.Client.ServerInstructions;
 
-        instructions.Should().StartWith(ServerIdentity.Instructions);
-        var note = instructions![ServerIdentity.Instructions.Length..];
+        var served = (await server.Client.ListToolsAsync()).Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
+        var rules = ServerIdentity.InstructionsWithout(ServerToolCatalog.ServedToolNames.Where(tool => !served.Contains(tool)).ToList());
+        rules.Should().NotContain("close_window").And.NotContain("mouse_click").And.Contain("get_desktop_state");
+        instructions.Should().StartWith(rules);
+        var note = instructions![rules.Length..];
         note.Should().StartWith("\n").And.Contain("input").And.Contain("process").And.Contain("close_window")
             .And.Contain("missing from your tool list");
         note[1..].Should().NotContain("\n", "the note is one line");
+    }
+
+    [Fact]
+    public async Task UnderTheLeanPreset_TheInstructions_NameOnlyServedTools_ButInThePresetNote()
+    {
+        // The agent reads the instructions as its first guide: a tool they name that is not in its list sends it looking for
+        // it. Only the preset's note names tools lean leaves out, each with the served tool to use instead
+        var selection = ToolsetSelection.FromEnvironment(
+            name => name == ToolsetSelection.ToolsetsVariable ? Toolsets.LeanPreset : null, Toolsets.Server);
+        await using var server = await InProcessMcpServer.StartAsync([], builder =>
+        {
+            builder.Services.Configure<McpServerOptions>(ServerIdentity.Configure);
+            builder.AddHelmsmanTools(selection);
+        });
+        var served = (await server.Client.ListToolsAsync()).Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
+
+        var lines = server.Client.ServerInstructions!.Split('\n');
+
+        lines[^1].Should().Be(selection.InstructionsNote, "the preset's note is the last line");
+        var named = lines[..^1].SelectMany(line => SnakeCaseName().Matches(line).Select(m => m.Value)).Distinct().ToList();
+        named.Should().Contain(["get_desktop_state", "element_action", "run_steps"]);
+        named.Should().BeSubsetOf(ServerToolCatalog.ServedToolNames, "every snake_case name in the instructions is a tool");
+        // Also the tools with a one-word name, such as drag
+        var unserved = ServerToolCatalog.ServedToolNames.Where(tool => !served.Contains(tool)).ToList();
+        unserved.Where(tool => lines[..^1].Any(line => Regex.IsMatch(line, $@"\b{tool}\b"))).Should().BeEmpty();
+        lines.Should().HaveCountGreaterThanOrEqualTo(15, "a preset leaves out clauses, not the rules");
     }
 
     [Fact]

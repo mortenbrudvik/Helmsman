@@ -371,9 +371,11 @@ public static class Toolsets
     /// Serves only the tools <paramref name="selection"/> chooses: registers the selection (get_server_info reports it)
     /// and removes every other tool from the server's tool collection once the registrations are complete, so tools/list
     /// leaves them out and a call to one is an unknown tool, and then the resources and prompts that rest on a removed tool
-    /// (<see cref="ResourcesAndPrompts.RemoveUnserved"/>). When the user turned off tools the default serves, the
-    /// server instructions get one more line that says which (<see cref="ToolsetSelection.InstructionsNote"/>). Program.cs reads the selection from the environment before
-    /// the tool registrations (<see cref="ServiceRegistration.AddHelmsmanTools"/>).
+    /// (<see cref="ResourcesAndPrompts.RemoveUnserved"/>). The server's own instructions leave out the tools it does not
+    /// serve (<see cref="ServerIdentity.InstructionsWithout"/>), and when the user turned off tools the default serves, or a
+    /// preset leaves them out, they get one more line that says which (<see cref="ToolsetSelection.InstructionsNote"/>).
+    /// Program.cs reads the selection from the environment before the tool registrations
+    /// (<see cref="ServiceRegistration.AddHelmsmanTools"/>).
     /// </summary>
     public static IMcpServerBuilder WithToolsets(this IMcpServerBuilder builder, ToolsetSelection selection)
     {
@@ -388,20 +390,28 @@ public static class Toolsets
 
     private static void RemoveUnselected(McpServerOptions options, ToolsetSelection selection)
     {
-        // The instructions name tools of the loop (focus_window, mouse_click, ...); say which the user turned off
-        if (selection.InstructionsNote is { } note)
-        {
-            options.ServerInstructions = string.IsNullOrEmpty(options.ServerInstructions)
-                ? note
-                : options.ServerInstructions + "\n" + note;
-        }
-
+        var removed = new HashSet<string>(StringComparer.Ordinal);
         foreach (var tool in options.ToolCollection?.ToArray() ?? [])
         {
             if (!selection.Serves(tool.ProtocolTool.Name, tool.ProtocolTool.Annotations?.ReadOnlyHint == true))
             {
                 options.ToolCollection!.Remove(tool);
+                removed.Add(tool.ProtocolTool.Name);
             }
+        }
+
+        // The instructions name tools of the loop (focus_window, mouse_click, ...): the server's own leave out the tools it
+        // does not serve (an app's own instructions are kept as they are), and a last line says what is off
+        if (removed.Count > 0 && options.ServerInstructions == ServerIdentity.Instructions)
+        {
+            options.ServerInstructions = ServerIdentity.InstructionsWithout(removed);
+        }
+
+        if (selection.InstructionsNote is { } note)
+        {
+            options.ServerInstructions = string.IsNullOrEmpty(options.ServerInstructions)
+                ? note
+                : options.ServerInstructions + "\n" + note;
         }
 
         // The resources and prompts follow the tools they rest on (roadmap M6.9)
