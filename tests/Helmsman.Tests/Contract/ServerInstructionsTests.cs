@@ -142,6 +142,72 @@ public partial class ServerInstructionsTests
         ServerIdentity.Instructions.Should().NotContainAny("{F4}", "Alt+F4");
     }
 
+    /// <summary>The tools that take observe 'changes' (an act with a read before and after it).</summary>
+    private static readonly string[] ObservingTools =
+        ["element_action", "mouse_click", "drag", "type_text", "send_keys", "press_keys", "respond_to_dialog", "run_steps"];
+
+    [Fact]
+    public void WithoutGetDesktopState_TheInstructions_GiveNoObserveAdvice_ButKeepTheRunStepsRule()
+    {
+        // observe is get_desktop_state's read: without it every observe is refused
+        var rules = ServerIdentity.InstructionsWithout(["get_desktop_state"]);
+
+        rules.Should().NotContain("observe");
+        rules.Should().Contain("Send a sequence known in advance as one run_steps call.");
+    }
+
+    [Fact]
+    public void WithoutAnyToolThatActs_TheInstructions_GiveNoObserveAdvice()
+    {
+        var rules = ServerIdentity.InstructionsWithout(ObservingTools);
+
+        rules.Should().NotContain("observe");
+    }
+
+    [Fact]
+    public void WithOneToolThatActs_AndGetDesktopState_TheInstructions_KeepTheObserveAdvice()
+    {
+        var rules = ServerIdentity.InstructionsWithout(ObservingTools.Where(tool => tool != "element_action").ToList());
+
+        rules.Should().Contain("Pass observe \"changes\" when the outcome matters");
+    }
+
+    [Fact]
+    public void WithoutATypingTool_TheInstructions_DoNotSayCheckBeforeYouType()
+    {
+        var rules = ServerIdentity.InstructionsWithout(["type_text", "send_keys", "press_keys"]);
+
+        rules.Should().NotContain("before you type");
+        rules.Should().Contain("focus_window brings a window to the front");
+    }
+
+    [Fact]
+    public void WithATypingTool_ButNoFocusWindow_TheInstructions_StillSayCheckBeforeYouType()
+    {
+        var rules = ServerIdentity.InstructionsWithout(["focus_window", "send_keys", "press_keys"]);
+
+        rules.Should().Contain("- Activate and verify: check before you type.");
+    }
+
+    [Theory]
+    [InlineData(new[] { "find_ui_elements" }, "found again with get_desktop_state before acting")]
+    [InlineData(new[] { "find_ui_elements", "get_desktop_state" }, "found again by window and name in element_action before acting")]
+    public void TheRefMovedRule_NamesAServedToolThatFindsTheElementAgain(string[] missing, string rule)
+    {
+        var rules = ServerIdentity.InstructionsWithout(missing);
+
+        rules.Should().Contain($"A re-created element (refMoved: true) must be {rule}.");
+    }
+
+    [Fact]
+    public void WithoutElementAction_TheInstructions_DropTheRefMovedRule()
+    {
+        // Only element_action acts by ref
+        var rules = ServerIdentity.InstructionsWithout(["element_action"]);
+
+        rules.Should().NotContain("refMoved").And.Contain("respond_to_dialog reads a dialog");
+    }
+
     [Fact]
     public void TheServer_ConfiguresItsIdentityAndInstructions()
     {

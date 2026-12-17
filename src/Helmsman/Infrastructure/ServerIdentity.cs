@@ -50,14 +50,30 @@ public static partial class ServerIdentity
     /// of tools only loses the missing ones. A line's heading ("- Act: ") goes with its last clause. Toolsets.WithToolsets
     /// sends these instead of <see cref="Instructions"/>, with its note on what is off as the last line.
     /// </summary>
+    /// <remarks>
+    /// Three rules name no tool but need some: observe advice needs get_desktop_state's read and a tool that takes observe,
+    /// "check before you type" a typing tool, and the refMoved rule element_action, the one tool that acts by ref; that rule
+    /// names whichever served tool finds the element again.
+    /// </remarks>
     public static string InstructionsWithout(IReadOnlyCollection<string> missingTools)
     {
         ArgumentNullException.ThrowIfNull(missingTools);
-        bool Missing(string text) => ToolName().Matches(text).Any(m => missingTools.Contains(m.Value));
+        bool Gone(string tool) => missingTools.Contains(tool);
+        var observes = !Gone("get_desktop_state") && ObservingTools.Any(tool => !Gone(tool));
+        bool Missing(string text) => ToolName().Matches(text).Any(m => Gone(m.Value)) ||
+            (!observes && text.Contains(ObserveChanges, StringComparison.Ordinal)) ||
+            (TypingTools.All(Gone) && text.Contains("before you type", StringComparison.Ordinal)) ||
+            (Gone("element_action") && text.Contains("refMoved", StringComparison.Ordinal));
 
         var lines = new List<string>();
-        foreach (var line in InstructionLines)
+        foreach (var instruction in InstructionLines)
         {
+            var line = observes ? instruction : instruction.Replace($" with {ObserveChanges}", "", StringComparison.Ordinal);
+            if (Gone("find_ui_elements") && FindsAgain(Gone) is { } findsAgain)
+            {
+                line = line.Replace("found again with find_ui_elements", findsAgain, StringComparison.Ordinal);
+            }
+
             if (!Missing(line))
             {
                 lines.Add(line);
@@ -85,6 +101,21 @@ public static partial class ServerIdentity
 
         return string.Join("\n", lines);
     }
+
+    private const string ObserveChanges = "observe \"changes\"";
+
+    /// <summary>The tools that take observe 'changes'.</summary>
+    private static readonly string[] ObservingTools =
+        ["element_action", "mouse_click", "drag", "type_text", "send_keys", "press_keys", "respond_to_dialog", "run_steps"];
+
+    /// <summary>The tools that type into the window in front.</summary>
+    private static readonly string[] TypingTools = ["type_text", "send_keys", "press_keys"];
+
+    /// <summary>How the refMoved rule finds the element again without find_ui_elements, or null (the rule is left out).</summary>
+    private static string? FindsAgain(Func<string, bool> gone) =>
+        !gone("get_desktop_state") ? "found again with get_desktop_state"
+        : !gone("element_action") ? "found again by window and name in element_action"
+        : null;
 
     /// <summary>A word that may be a tool's name: lower-case letters, with underscores between them.</summary>
     [GeneratedRegex(@"\b[a-z]+(?:_[a-z]+)*\b")]
