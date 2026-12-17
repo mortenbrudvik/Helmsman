@@ -53,7 +53,7 @@ public static partial class ServerIdentity
     /// <remarks>
     /// Three rules name no tool but need some: observe advice needs get_desktop_state's read and a tool that takes observe,
     /// "check before you type" a typing tool, and the refMoved rule element_action, the one tool that acts by ref; that rule
-    /// names whichever served tool finds the element again.
+    /// names whichever served tool finds the element again. Without element_action the observe advice offers no refs to act on.
     /// </remarks>
     public static string InstructionsWithout(IReadOnlyCollection<string> missingTools)
     {
@@ -63,12 +63,19 @@ public static partial class ServerIdentity
         bool Missing(string text) => ToolName().Matches(text).Any(m => Gone(m.Value)) ||
             (!observes && text.Contains(ObserveChanges, StringComparison.Ordinal)) ||
             (TypingTools.All(Gone) && text.Contains("before you type", StringComparison.Ordinal)) ||
-            (Gone("element_action") && text.Contains("refMoved", StringComparison.Ordinal));
+            // The rule's own words, which stay when its "(refMoved: true)" has been taken out first
+            (Gone("element_action") && text.Contains("A re-created element", StringComparison.Ordinal));
 
         var lines = new List<string>();
         foreach (var instruction in InstructionLines)
         {
             var line = observes ? instruction : instruction.Replace($" with {ObserveChanges}", "", StringComparison.Ordinal);
+            if (Gone("element_action"))
+            {
+                // Only element_action acts by ref; the input tools take the points the lines in added also carry
+                line = line.Replace(RefsToActOn, ", and changed null means it cannot tell (read)", StringComparison.Ordinal);
+            }
+
             if (Gone("find_ui_elements") && FindsAgain(Gone) is { } findsAgain)
             {
                 line = line.Replace("found again with find_ui_elements", findsAgain, StringComparison.Ordinal);
@@ -103,6 +110,9 @@ public static partial class ServerIdentity
     }
 
     private const string ObserveChanges = "observe \"changes\"";
+
+    private const string RefsToActOn =
+        ", changed null means it cannot tell (read), and the controls in added come with refs to act on at once";
 
     /// <summary>The tools that take observe 'changes'.</summary>
     private static readonly string[] ObservingTools =

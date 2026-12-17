@@ -201,13 +201,28 @@ public partial class ServerInstructionsTests
         rules.Should().Contain($"A re-created element (refMoved: true) must be {rule}.");
     }
 
-    [Fact]
-    public void WithoutElementAction_TheInstructions_DropTheRefMovedRule()
+    [Theory]
+    [InlineData("element_action")]
+    [InlineData("element_action find_ui_elements")]
+    [InlineData("element_action find_ui_elements get_desktop_state")]
+    public void WithoutElementAction_TheInstructions_DropTheRefMovedRule(string missing)
     {
-        // Only element_action acts by ref
+        // Only element_action acts by ref: the rule goes as a whole, not only its "(refMoved: true)"
+        var rules = ServerIdentity.InstructionsWithout(missing.Split(' '));
+
+        rules.Should().NotContain("re-created element").And.NotContain("refMoved").And.NotContain("before acting");
+        rules.Should().Contain("respond_to_dialog reads a dialog");
+    }
+
+    [Fact]
+    public void WithoutElementAction_TheObserveAdvice_DoesNotOfferRefsToActOn()
+    {
+        // The input tools take points, not refs: the lines in added still carry their bounds
         var rules = ServerIdentity.InstructionsWithout(["element_action"]);
 
-        rules.Should().NotContain("refMoved").And.Contain("respond_to_dialog reads a dialog");
+        rules.Should().NotContain("refs to act on");
+        rules.Should().Contain("changed false means nothing in the window had changed shortly after the act (a later change or " +
+            "another window's is not seen; look, do not repeat it blindly), and changed null means it cannot tell (read).");
     }
 
     [Fact]
