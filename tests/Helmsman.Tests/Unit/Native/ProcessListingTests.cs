@@ -220,6 +220,28 @@ public class ProcessListingTests
         otherSnapshots().Should().Be(1);
     }
 
+    [Fact]
+    public void GetProcessList_InAScope_DoesNotKeepAFailedSnapshot()
+    {
+        // Arrange - the first snapshot cannot be read, the second can
+        var count = 0;
+        var wrapper = new NativeProcessWrapper(snapshot: () => Interlocked.Increment(ref count) == 1
+            ? null
+            : new Dictionary<int, (int ParentProcessId, string ImageName)> { [500] = (400, "app.exe") });
+
+        // Act
+        using var scope = ProcessListScope.Begin();
+        var failed = wrapper.GetProcessList();
+        var next = wrapper.GetProcessList();
+        var shared = wrapper.GetProcessList();
+
+        // Assert - the next part of the read tries again, and the list it gets is then shared
+        failed.Should().BeNull();
+        next.Should().NotBeNull();
+        shared.Should().BeSameAs(next);
+        count.Should().Be(2);
+    }
+
     /// <summary>A wrapper whose process list is a fixed list, and the number of snapshots it took.</summary>
     private static (NativeProcessWrapper Wrapper, Func<int> Snapshots) Counting()
     {

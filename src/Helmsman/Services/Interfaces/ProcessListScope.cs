@@ -32,7 +32,8 @@ public sealed class ProcessListScope : IDisposable
 
     /// <summary>
     /// The list of <paramref name="owner"/>'s processes: the one taken in the current scope, or a new
-    /// <paramref name="snapshot"/> outside a scope or after it ended.
+    /// <paramref name="snapshot"/> outside a scope or after it ended. A snapshot that failed (null, or thrown) is not kept:
+    /// the next part of the read tries again.
     /// </summary>
     internal static IReadOnlyDictionary<int, (int ParentProcessId, string ImageName)>? Read(
         object owner, Func<IReadOnlyDictionary<int, (int ParentProcessId, string ImageName)>?> snapshot)
@@ -42,7 +43,24 @@ public sealed class ProcessListScope : IDisposable
             return snapshot();
         }
 
-        return scope._lists.GetOrAdd(owner, _ => new(snapshot, LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+        var lazy = scope._lists.GetOrAdd(owner, _ => new(snapshot, LazyThreadSafetyMode.ExecutionAndPublication));
+        IReadOnlyDictionary<int, (int ParentProcessId, string ImageName)>? list;
+        try
+        {
+            list = lazy.Value;
+        }
+        catch
+        {
+            scope._lists.TryRemove(new(owner, lazy));
+            throw;
+        }
+
+        if (list == null)
+        {
+            scope._lists.TryRemove(new(owner, lazy));
+        }
+
+        return list;
     }
 
     public void Dispose()
