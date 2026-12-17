@@ -926,9 +926,9 @@ public class DesktopStateChangesTests
     [Fact]
     public void Compare_TheFocusInTheWindowOnAnElementThatNeitherReadHolds_NothingDiffers_IsUnknownNotUnchanged()
     {
-        // The focused element's states (a toggle, a selection) are compared only on its line
-        var deep = Focus("w1e9", "CheckBox", "Deep", null);
-        var noRef = Focus("w1e2", "Edit", "Name", "name") with { Ref = null };
+        // The focused element's states (a toggle, a selection) are compared only on its line: Space on a deep checkbox
+        var deep = Focus("w1e9", "CheckBox", "Deep", null) with { HasStates = true };
+        var noRef = Focus("w1e2", "CheckBox", "Name", "name") with { Ref = null, HasStates = true };
 
         var deeper = DesktopStateChanges.Compare(Read(Form) with { Focus = deep }, Read(Form) with { Focus = deep },
             beforeWindowGone: false);
@@ -939,6 +939,54 @@ public class DesktopStateChangesTests
         Assert.Equal(FocusOutsideUnseen, deeper.Warning);
         Assert.Null(unnamed.Changed);
         Assert.Equal(FocusOutsideUnseen, unnamed.Warning);
+    }
+
+    [Theory]
+    [InlineData("w1e9", "Window")]
+    [InlineData("w1e9", "Pane")]
+    [InlineData("w1e9", "Document")]
+    [InlineData(null, "Pane")]
+    public void Compare_TheFocusInTheWindowOnAnElementThatNeitherReadHolds_WithNoStateToRead_NothingDiffers_IsUnchanged(
+        string? elementRef, string type)
+    {
+        // A window, a pane or a page with no input focused: no toggle, selection, expand state or range value to miss
+        var focus = Focus("w1e9", type, "Form", null) with { Ref = elementRef };
+
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = focus }, Read(Form) with { Focus = focus },
+            beforeWindowGone: false);
+
+        Assert.False(changes.Changed);
+        Assert.Null(changes.Warning);
+    }
+
+    [Theory]
+    [InlineData("CheckBox")]
+    [InlineData("ListItem")]
+    public void Compare_TheFocusInTheWindowOnAnElementWithStatesThatNeitherReadHolds_NothingDiffers_IsUnknown(string type)
+    {
+        var focus = Focus("w1e9", type, "Deep", null) with { HasStates = true };
+
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = focus }, Read(Form) with { Focus = focus },
+            beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Equal(FocusOutsideUnseen, changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_TitlesThatDifferOnlyPastTheirCut_AreAChangedTitle()
+    {
+        var title = new string('t', Helmsman.Infrastructure.AppText.MaxLength - 1) + "…";
+        var before = Read(Form) with { WindowTitle = title, TitleHash = 1 };
+        var after = Read(Form) with { WindowTitle = title, TitleHash = 2 };
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+        var same = DesktopStateChanges.Compare(before, before, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal(title, changes.TitleWas);
+        Assert.False(same.Changed);
+        Assert.Null(same.TitleWas);
     }
 
     [Fact]

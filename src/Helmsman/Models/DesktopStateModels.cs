@@ -169,6 +169,14 @@ public sealed record DesktopFocus(
     /// </summary>
     [JsonIgnore]
     public bool ValueUnread { get; init; }
+
+    /// <summary>
+    /// True when the focus read shows that the focused element supports the Toggle, SelectionItem, ExpandCollapse or
+    /// RangeValue pattern, whose state observe 'changes' compares only on the element's line; when no line of the read holds
+    /// it, a change to that state cannot be seen. Never serialized.
+    /// </summary>
+    [JsonIgnore]
+    public bool HasStates { get; init; }
 }
 
 /// <summary>The input state get_desktop_state reports: the pause and the keys Windows reports, read only.</summary>
@@ -260,7 +268,15 @@ public sealed record DesktopState(
     double ElapsedMilliseconds,
     string? Error = null,
     string? ErrorCode = null,
-    int? PopupsExcluded = null);
+    int? PopupsExcluded = null)
+{
+    /// <summary>
+    /// A hash of the window's whole title when <see cref="WindowTitle"/> cuts it (it is longer than 200 characters), so
+    /// observe 'changes' can see a change past the cut; null otherwise. Never serialized.
+    /// </summary>
+    [JsonIgnore]
+    public int? TitleHash { get; init; }
+}
 
 /// <summary>get_desktop_state's observation and, when a capture was asked for and made, its image.</summary>
 public sealed record DesktopStateSnapshot(DesktopState State, EncodedImage? Image);

@@ -245,6 +245,45 @@ public class DesktopStateServiceTests
     }
 
     [Theory]
+    [InlineData(new[] { "Toggle" }, true)]
+    [InlineData(new[] { "SelectionItem" }, true)]
+    [InlineData(new[] { "ExpandCollapse" }, true)]
+    [InlineData(new[] { "Invoke", "RangeValue" }, true)]
+    [InlineData(new[] { "Invoke", "Value" }, false)]
+    [InlineData(new string[0], false)]
+    public async Task AFocusedElementWithAStateOnlyItsLineShows_IsMarkedHasStates(string[] patterns, bool hasStates)
+    {
+        // The patterns come with the focus read: no further call
+        _inspection.Setup(i => i.GetFocusedElementAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusedElementResult(true,
+                new UIElementDetails("Size", "Custom", null, null, "Win32", new BoundsDto(8, 80, 120, 20),
+                    true, false, true, true, false, patterns, Ref: "w4120035e3"),
+                Notepad, "notes.txt - Notepad", 4242, "notepad", 3));
+
+        var (state, _) = await CreateSut().GetStateAsync(Request(), CancellationToken.None);
+
+        state.Focus!.HasStates.Should().Be(hasStates);
+        JsonSerializer.Serialize(state, ToolJson.SerializerOptions).Should().NotContain("asStates");
+    }
+
+    [Theory]
+    [InlineData(AppText.MaxLength, false)]
+    [InlineData(AppText.MaxLength + 1, true)]
+    public async Task AWindowTitleThatIsCut_HasAHashOfTheWholeTitle(int length, bool hashed)
+    {
+        var title = "notes.txt " + new string('n', length - 10);
+        var notepad = Window(Notepad, title, "notepad");
+        _windows.Setup(w => w.GetForegroundWindow()).Returns(notepad);
+        _windows.Setup(w => w.GetAllWindows(It.IsAny<bool>())).Returns([notepad]);
+        _windows.Setup(w => w.GetWindowInfo(Notepad)).Returns(notepad);
+
+        var (state, _) = await CreateSut().GetStateAsync(Request(), CancellationToken.None);
+
+        state.TitleHash.Should().Be(hashed ? StringComparer.Ordinal.GetHashCode(title) : null);
+        JsonSerializer.Serialize(state, ToolJson.SerializerOptions).Should().NotContain("itleHash");
+    }
+
+    [Theory]
     [InlineData("ComboBox", new[] { "Value" }, false, null, true)]
     [InlineData("Edit", new[] { "Value" }, false, null, true)]
     [InlineData("ComboBox", new[] { "Value" }, false, 1234, false)]

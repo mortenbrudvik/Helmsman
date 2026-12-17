@@ -185,7 +185,10 @@ public static partial class DesktopStateChanges
         var (removedText, removedMore) = Listed(removed.Select(l => l with { Section = null, Text = l.Identity }).ToList(), MaxRemoved,
             withSections: false);
         var (updatedText, updatedMore) = Listed(updated, MaxUpdated, withSections: false);
-        var titleWas = before.WindowTitle != after.WindowTitle ? before.WindowTitle ?? string.Empty : null;
+        // A title cut at its cap carries a hash of the whole title, so a change past the cut is a changed title too
+        var titleWas = before.WindowTitle != after.WindowTitle || before.TitleHash != after.TitleHash
+            ? before.WindowTitle ?? string.Empty
+            : null;
 
         changes = changes with
         {
@@ -209,12 +212,14 @@ public static partial class DesktopStateChanges
         }
 
         // A truncated read in which nothing differs may still hide a change past its cap, a read cut at the depth limit one
-        // below it, a window without elements or popups not read any change at all, an element acted on or focused that no
-        // line holds a change to it, a line whose states one of the reads did not hold a toggle or a value that changed, a
-        // text pane with no lines inside it a change to its text, and a password field acted on a new value: unknown, not
-        // unchanged
+        // below it, a window without elements or popups not read any change at all, an element acted on that no line holds a
+        // change to it, a focused element with a toggle, selection, expand state or range value that no line holds a change
+        // to that state (its value and text have their own rules; a window or pane focused has none to miss), a line whose
+        // states one of the reads did not hold a toggle or a value that changed, a text pane with no lines inside it a change
+        // to its text, and a password field acted on a new value: unknown, not unchanged
         var lines = beforeLines.Concat(afterLines).ToList();
-        bool Unlisted(DesktopFocus? at) => at is { } f && InWindow(f) && (f.Ref is not { } focusRef || lines.All(l => l.Ref != focusRef));
+        bool Unlisted(DesktopFocus? at) =>
+            at is { HasStates: true } f && InWindow(f) && (f.Ref is not { } focusRef || lines.All(l => l.Ref != focusRef));
         unseen ??= truncated == true ? TruncatedUnseen
             : (before.Elements?.DepthLimit ?? after.Elements?.DepthLimit) is { } depth ? DepthUnseen(depth)
             : lines.Count == 0 ? EmptyUnseen

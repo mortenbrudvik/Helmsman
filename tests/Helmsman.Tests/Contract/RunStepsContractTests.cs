@@ -44,18 +44,6 @@ public class RunStepsContractTests
             clientOptions: InProcessMcpServer.WithRevision(null, revision),
             configureServices: services.Register);
 
-    /// <summary>
-    /// Puts the focus on the first element of the typical window's tree, with its ref, so that a comparison sees the focused
-    /// element among the elements it reads.
-    /// </summary>
-    private static void FocusOnTheTree(ContractServices services)
-    {
-        var notepad = TypicalDesktop.Notepad;
-        services.Inspection.Setup(i => i.GetFocusedElementAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FocusedElementResult(true, TypicalDesktop.FocusedEdit with { Ref = "w4120035e1" },
-                TypicalDesktop.NotepadHandle, notepad.Title, notepad.ProcessId, notepad.ProcessName, 12.5));
-    }
-
     private static Dictionary<string, object?> Run(string steps, long window = Notepad) => new()
     {
         ["window"] = new Dictionary<string, object?> { ["handle"] = window },
@@ -490,7 +478,6 @@ public class RunStepsContractTests
     {
         // Arrange
         using var services = new ContractServices(ContractMode.Typical);
-        FocusOnTheTree(services);
         await using var server = await StartAsync(services);
         var args = Run(FormFill);
         args["observe"] = observe;
@@ -554,7 +541,6 @@ public class RunStepsContractTests
         services.Input.Setup(i => i.TypeTextAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<InputTarget>(), It.IsAny<bool>(),
                 It.IsAny<TextControlChars?>(), It.IsAny<TextInputMethod>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("boom"));
-        FocusOnTheTree(services);
         await using var server = await StartAsync(services);
         var args = Run(FormFill);
         args["observe"] = "changes";

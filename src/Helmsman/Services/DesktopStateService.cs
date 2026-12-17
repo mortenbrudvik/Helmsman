@@ -271,10 +271,11 @@ public sealed class DesktopStateService : IDesktopStateService
             }
         }
 
+        var title = AppText.Cut(target.Title);
         var state = new DesktopState(
             Success: true,
             WindowHandle: handle,
-            WindowTitle: AppText.Cut(target.Title),
+            WindowTitle: title,
             Foreground: foreground is null ? null : new DesktopWindow(foreground.Handle, AppText.Cut(foreground.Title),
                 foreground.ProcessName, foreground.ProcessId, foreground.IsAgentHost ? true : null, foreground.IsCloaked ? true : null),
             SessionLock: sessionLock,
@@ -288,7 +289,11 @@ public sealed class DesktopStateService : IDesktopStateService
             Screenshot: screenshot,
             Errors: errors.Count == 0 ? null : Ordered(errors),
             ElapsedMilliseconds: Math.Round(_time.GetElapsedTime(start).TotalMilliseconds, 1),
-            PopupsExcluded: popupsExcluded > 0 ? popupsExcluded : null);
+            PopupsExcluded: popupsExcluded > 0 ? popupsExcluded : null)
+        {
+            // The whole title is in hand here only: a hash of it, never serialized, lets observe 'changes' see a change past the cut
+            TitleHash = title != target.Title ? StringComparer.Ordinal.GetHashCode(target.Title!) : null
+        };
         return new DesktopStateSnapshot(state, image);
     }
 
@@ -637,7 +642,8 @@ public sealed class DesktopStateService : IDesktopStateService
             ValueStamp = stamp,
             ContentUnread = !element.IsPassword && stamp == null &&
                             (element.HasTextPattern || element.ControlType is "Document" or "Edit"),
-            ValueUnread = !element.IsPassword && stamp == null && element.Patterns.Contains("Value")
+            ValueUnread = !element.IsPassword && stamp == null && element.Patterns.Contains("Value"),
+            HasStates = element.Patterns.Any(p => p is "Toggle" or "SelectionItem" or "ExpandCollapse" or "RangeValue")
         };
     }
 
