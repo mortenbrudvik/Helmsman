@@ -175,7 +175,8 @@ public static partial class ToolDocGenerator
             var served = catalog.Find(catalog.AlwaysOn)!.Tools.Concat(preset.Tools).ToList();
             lines.Add("");
             lines.Add(
-                $"The `{preset.Name}` preset (`{ToolsetSelection.ToolsetsVariable}={preset.Name}`) is {RoundedTokens(SurfaceTokens(tools, served))} " +
+                $"The `{preset.Name}` preset (`{ToolsetSelection.ToolsetsVariable}={preset.Name}`) is " +
+                $"{RoundedTokens(SurfaceTokens(tools, served))} " +
                 $"tokens. {Cell(preset.Description)} It serves the `{catalog.AlwaysOn}` toolset and " +
                 $"{string.Join(", ", preset.Tools.Select(tool => $"[{tool}](#{tool})"))}.");
         }

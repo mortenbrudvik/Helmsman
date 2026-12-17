@@ -92,8 +92,11 @@ public sealed class ServerInfoService(
                 protocolSetting.AllowedSchemes.ToList()),
             new ServerPathsInfo(layouts.LayoutsPath, auditLog?.Folder),
             new ToolsetInfo(selection.Enabled, selection.Disabled, selection.Source, selection.ReadOnly, selection.ExcludedTools, servedTools,
-                selection.Moved, resources is { Count: > 0 } ? resources : null, prompts is { Count: > 0 } ? prompts : null,
-                selection.Presets.Count > 0 ? selection.Presets : null, selection.LeftOutByPreset.Count > 0 ? selection.LeftOutByPreset : null),
+                selection.Moved, resources is { Count: > 0 } ? resources : null, prompts is { Count: > 0 } ? prompts : null)
+            {
+                Presets = selection.Presets.Count > 0 ? selection.Presets : null,
+                LeftOutByPreset = selection.LeftOutByPreset.Count > 0 ? selection.LeftOutByPreset : null,
+            },
             warnings.Count == 0 ? null : warnings,
             new UiAutomationInfo(
                 engine.Engine,

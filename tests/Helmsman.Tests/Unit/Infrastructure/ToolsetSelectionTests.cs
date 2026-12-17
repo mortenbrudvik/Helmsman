@@ -38,9 +38,27 @@ public class ToolsetSelectionTests
             new MovedTool("old_act", "basic", "act_tool with mode 'x'"),
         ]);
 
-    /// <summary>The same toolsets with a preset, slim, that names one tool of basic, as the server's lean preset names single tools.</summary>
+    /// <summary>
+    /// The same toolsets with a preset, slim, that names one tool of basic, as the server's lean preset names single tools.
+    /// </summary>
     private static readonly ToolsetCatalog WithPreset = new(
         "core", Catalog.Toolsets, presets: [new ToolPreset("slim", "Looking only", ["look_tool"])]);
+
+    /// <summary>
+    /// Two toolsets on by default beside core, so a preset can leave one out and the user can remove the other, and two
+    /// presets: slim names the served tool to use instead of the one it leaves out, lite names none.
+    /// </summary>
+    private static readonly ToolsetCatalog WithTwoPresets = new(
+        "core",
+        [
+            .. Catalog.Toolsets,
+            new Toolset("view", OnByDefault: true, "Viewing", ["view_tool"]),
+        ],
+        presets:
+        [
+            new ToolPreset("slim", "Looking only", ["look_tool"], "Use look_tool for what act_tool would show."),
+            new ToolPreset("lite", "Viewing only", ["view_tool"]),
+        ]);
 
     private static ToolsetSelection Select(
         string? toolsets = null, string? exclude = null, string? readOnly = null, ToolsetCatalog? catalog = null) =>
@@ -713,13 +731,90 @@ public class ToolsetSelectionTests
     }
 
     [Fact]
-    public void TheInstructionsNote_SaysAPresetLeavesToolsOut()
+    public void TheInstructionsNote_UnderAPreset_NamesTheToolsToUseInstead_AndHowToAddAToolset()
     {
-        var note = Select("slim", catalog: WithPreset).InstructionsNote;
+        // The preset chose a short list for speed, not to forbid anything: the agent uses the substitutes it names, and
+        // for another missing tool skips the step and tells the user, who can add the toolset
+        var note = Select("slim", catalog: WithTwoPresets).InstructionsNote;
 
-        note.Should().Contain("the tools the slim preset leaves out").And.Contain("missing from your tool list");
-        note.Should().NotContain("act_tool", "the agent sees what is served; the note does not list every tool left out");
+        note.Should().Be("The slim preset serves a short tool list. Use look_tool for what act_tool would show. Skip a step whose " +
+                         "tool is missing otherwise and tell the user, who can add its toolset (HELMSMAN_TOOLSETS=slim,+name).");
         Select("default,slim", catalog: WithPreset).InstructionsNote.Should().BeNull("default serves every tool the preset left out");
+    }
+
+    [Fact]
+    public void TheInstructionsNote_UnderAPreset_KeepsTheStrictRuleForWhatTheUserTurnedOff()
+    {
+        // A tool the user excluded, read-only mode, or a toolset the user removed is a rule: never worked around. The
+        // toolset the preset does not use (view, under slim) is not one the user turned off
+        var excluded = Select("slim", "look_tool", catalog: WithTwoPresets).InstructionsNote;
+        var removed = Select("slim,-view", catalog: WithTwoPresets).InstructionsNote;
+        var readOnly = Select("slim", readOnly: "1", catalog: WithTwoPresets).InstructionsNote;
+
+        excluded.Should().StartWith("The slim preset serves a short tool list. Use look_tool")
+            .And.EndWith("The user turned off the tool look_tool. Skip the steps above whose tools are missing from your tool " +
+                         "list, never work around a tool the user turned off (for example with key chords), and tell the user " +
+                         "when the task needs one.");
+        removed.Should().Contain("The user turned off the toolset view.").And.Contain("Use look_tool");
+        readOnly.Should().Contain("The user turned off every tool that changes something (read-only mode).");
+        Select("slim", catalog: WithTwoPresets).InstructionsNote.Should().NotContain("view").And.NotContain("never work around");
+        Select("basic", catalog: WithTwoPresets).InstructionsNote.Should().Be(
+            "The user turned off the toolset view. Skip the steps above whose tools are missing from your tool list, never work " +
+            "around a missing tool (for example with key chords), and tell the user when the task needs one.");
+    }
+
+    [Fact]
+    public void TheInstructionsNote_WithTwoPresets_NamesBoth()
+    {
+        var note = Select("slim,lite", catalog: WithTwoPresets).InstructionsNote;
+
+        note.Should().StartWith("The slim and lite presets serve a short tool list. Use look_tool for what act_tool would show.")
+            .And.Contain("(HELMSMAN_TOOLSETS=slim,lite,+name)");
+    }
+
+    [Fact]
+    public void TheInstructionsNote_OfAPresetChosenInCode_NamesNoVariable()
+    {
+        var note = ToolsetSelection.For(["slim"], catalog: WithTwoPresets).InstructionsNote;
+
+        note.Should().EndWith("Skip a step whose tool is missing otherwise and tell the user, who can add its toolset.");
+        note.Should().NotContain("HELMSMAN_");
+    }
+
+    [Fact]
+    public void APlusPreset_Alone_AddsItsToolsToTheDefault_AndAnUnknownPlusName_IsIgnored()
+    {
+        var added = Select("+slim", catalog: WithPreset);
+        var unknown = Select("+slmi", catalog: WithPreset);
+
+        Served(added, WithPreset).Should().Equal("info_tool", "look_tool", "act_tool");
+        added.LeftOutByPreset.Should().BeEmpty("default serves basic whole");
+        added.Warnings.Should().BeEmpty();
+        Served(unknown, WithPreset).Should().Equal("info_tool", "look_tool", "act_tool");
+        unknown.Presets.Should().BeEmpty();
+        unknown.Warnings.Should().Contain(w => w.Contains("'+slmi'") && w.Contains("is ignored"));
+    }
+
+    [Fact]
+    public void APreset_WithAnUnreadableExcludeEntry_ServesOnlyTheAlwaysOnToolset()
+    {
+        var selection = Select("slim", "look_tol", catalog: WithPreset);
+
+        Served(selection, WithPreset).Should().Equal("info_tool");
+        selection.Source.Should().Be(ToolsetSelection.ExcludeToolsVariable);
+        selection.Presets.Should().BeEmpty();
+        selection.LeftOutByPreset.Should().BeEmpty();
+        selection.Warnings.Should().Contain(w => w.Contains("'look_tol'")).And.Contain(w => w.Contains("only the 'core' toolset is on"));
+    }
+
+    [Fact]
+    public void UnderTheLeanPreset_TheMovedToolsAreNotReported_UntilTheWindowsToolsetIsWhole()
+    {
+        // The window batches moved out of windows: lean serves a few windows tools, but nobody asked for the windows
+        // toolset, so get_server_info must not say the batches are out of reach of a toolset in force
+        Select("lean", catalog: Toolsets.Server).Moved.Should().BeNull();
+        Select("lean,+windows", catalog: Toolsets.Server).Moved.Should().ContainSingle()
+            .Which.Should().Contain("windows-batch").And.Contain("set_windows_bounds_batch");
     }
 
     [Fact]
@@ -751,6 +846,21 @@ public class ToolsetSelectionTests
             .BeEquivalentTo(Toolsets.Server.Find(Toolsets.ServerToolset)!.Tools.Concat(lean!.Tools));
     }
 
+    [Fact]
+    public void TheServersLeanPreset_NamesItsSubstitutes_AndKeepsTheRuleForAnExcludedTool()
+    {
+        // The note docs/TOOLS.md and the skill quote: the agent re-reads it every round, so it stays short
+        const string lean = "The lean preset serves a short tool list. Use get_desktop_state for find_windows and get_foreground_window, " +
+                            "find_ui_elements then element_action (set_value, invoke) for respond_to_dialog and file_dialog, and " +
+                            "press_keys for send_keys. Skip a step whose tool is missing otherwise and tell the user, who can add its " +
+                            "toolset (HELMSMAN_TOOLSETS=lean,+name).";
+
+        Select("lean", catalog: Toolsets.Server).InstructionsNote.Should().Be(lean);
+        Select("lean", "scroll", catalog: Toolsets.Server).InstructionsNote.Should().Be(
+            lean + " The user turned off the tool scroll. Skip the steps above whose tools are missing from your tool list, never " +
+            "work around a tool the user turned off (for example with key chords), and tell the user when the task needs one.");
+    }
+
     [Theory]
     [InlineData("basic", "look_tool", "*'basic'*toolset*")]
     [InlineData("default", "look_tool", "*'default'*keyword*")]
@@ -761,6 +871,20 @@ public class ToolsetSelectionTests
         var act = () => new ToolsetCatalog("core", Catalog.Toolsets, presets: [new ToolPreset(name, "A preset", [tool])]);
 
         act.Should().Throw<ArgumentException>().WithMessage(message);
+    }
+
+    [Theory]
+    [InlineData("+slim")]
+    [InlineData("-slim")]
+    [InlineData("sl im")]
+    [InlineData("sl,im")]
+    [InlineData("sl;im")]
+    [InlineData("")]
+    public void TheCatalog_RefusesAPresetNameTheVariableCouldNeverSelect(string name)
+    {
+        var act = () => new ToolsetCatalog("core", Catalog.Toolsets, presets: [new ToolPreset(name, "A preset", ["look_tool"])]);
+
+        act.Should().Throw<ArgumentException>().WithMessage("*cannot be written in HELMSMAN_TOOLSETS*");
     }
 
     [Fact]
