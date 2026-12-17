@@ -166,9 +166,35 @@ public class ActionObserveChangesToolTests
     }
 
     [Fact]
-    public async Task WithoutADeadline_TheSecondLook_TakesAboutASecondInAll()
+    public async Task WithoutADeadline_ASlowWindow_StillGetsARealSecondLook_AndARealFalse()
     {
-        // A call without a deadline of its own: the wait and the reads of the second look share about one second
+        // A window whose read takes about 0.9 s: the second read gets about twice that, so it ends and says nothing changed
+        var before = await ActionObservation.BeforeAsync(ObserveMode.Changes, Notepad, _desktopState.Object, CancellationToken.None);
+        _reads.Enqueue(r =>
+        {
+            Thread.Sleep(900);
+            return State(r.Window ?? InFront, After);
+        });
+        _reads.Enqueue(r =>
+        {
+            Thread.Sleep(1000);
+            return State(r.Window ?? InFront, After);
+        });
+
+        var result = await ActionObservation.ResultAsync(new TypeTextResult(true, 1, 1), true, Notepad, false, ObserveMode.Changes,
+            (r, s) => r with { Observed = s }, _desktopState.Object, _windows.Object, CancellationToken.None, before,
+            (r, c) => r with { Changes = c });
+
+        var changes = result.Payload<TypeTextResult>().Changes!;
+        changes.Changed.Should().BeFalse();
+        changes.Warning.Should().BeNull();
+        _requests.Should().HaveCount(3);
+        _requests[2].Timeout.Should().BeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(1700), "twice the first read's 0.9 s");
+    }
+
+    [Fact]
+    public async Task WithoutADeadline_AFastWindow_GetsTheReadDeadlineForTheSecondLook()
+    {
         var before = await ActionObservation.BeforeAsync(ObserveMode.Changes, Notepad, _desktopState.Object, CancellationToken.None);
 
         var result = await ActionObservation.ResultAsync(new TypeTextResult(true, 1, 1), true, Notepad, false, ObserveMode.Changes,
@@ -177,8 +203,8 @@ public class ActionObserveChangesToolTests
 
         result.Payload<TypeTextResult>().Changes!.Changed.Should().BeFalse();
         _requests.Should().HaveCount(3);
-        // The wait can end a little early: a few milliseconds over 1 s - 150 ms are allowed
-        _requests[2].Timeout.Should().BeLessThanOrEqualTo(TimeSpan.FromMilliseconds(860));
+        _requests[2].Timeout.Should().BeGreaterThan(TimeSpan.FromMilliseconds(1400))
+            .And.BeLessThanOrEqualTo(ActionObservation.BeforeReadDeadline + TimeSpan.FromMilliseconds(10));
     }
 
     [Theory]
@@ -203,7 +229,8 @@ public class ActionObserveChangesToolTests
 
         result.Payload<TypeTextResult>().Changes!.Changed.Should().BeTrue();
         _requests.Should().HaveCount(4);
-        var budget = TimeSpan.FromMilliseconds(remainingMs ?? 1000);
+        // Without a deadline the look has its wait and the read deadline, 1.5 s, as the first read was fast
+        var budget = TimeSpan.FromMilliseconds(remainingMs ?? 1650);
         _requests[3].Window.Should().BeNull("the window in front is read");
         _requests[3].Timeout.Should().BeLessThanOrEqualTo(budget - TimeSpan.FromMilliseconds(150 + 400 - 10));
     }

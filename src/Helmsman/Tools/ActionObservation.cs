@@ -66,9 +66,6 @@ public static class ActionObservation
     /// </summary>
     private static readonly TimeSpan SecondLookDelay = TimeSpan.FromMilliseconds(150);
 
-    /// <summary>The whole second look, its wait and its reads, in a call without a deadline of its own.</summary>
-    private static readonly TimeSpan SecondLookBudget = TimeSpan.FromSeconds(1);
-
     /// <summary>True for an error code that refuses the action for its window: TargetDeniedByPolicy or TargetIsAgentHost.</summary>
     public static bool RefusesWindow(string? errorCode) =>
         errorCode is nameof(InputErrorCode.TargetDeniedByPolicy) or nameof(InputErrorCode.TargetIsAgentHost);
@@ -208,9 +205,10 @@ public static class ActionObservation
     /// <summary>
     /// <paramref name="result"/> with what changed: the window read before while it is still a window, else the window the
     /// action was for or the window in front; and when another window than before came to the front, that window. When nothing
-    /// differs it looks once more, <see cref="SecondLookDelay"/> later, and reports that comparison. The wait and the reads of
-    /// that look share one budget: the time the call has left, or <see cref="SecondLookBudget"/> without a deadline. Without
-    /// time for that look, or when it fails, changed is null.
+    /// differs it looks once more, <see cref="SecondLookDelay"/> later, and reports that comparison. Its reads get
+    /// <see cref="BeforeReadDeadline"/>, or twice what the first comparison took when that is longer (a slow window still
+    /// gets a real second read), and never more than the time the call has left. Without time for that look, or when it
+    /// fails, changed is null.
     /// </summary>
     internal static async Task<T> ChangesAsync<T>(
         T result, long window, bool refusedWindow, ObservationBaseline before, Func<T, DesktopState, T> withObserved,
@@ -229,15 +227,19 @@ public static class ActionObservation
                     plain.State.WindowTitle, Warning: before.Warning + " Observed is the read after it."));
         }
 
+        var started = Stopwatch.GetTimestamp();
         var first = await CompareAsync(result, window, refusedWindow, baseline, withObserved, desktopState, windows, null,
             cancellationToken).ConfigureAwait(false);
+        var took = Stopwatch.GetElapsedTime(started);
         if (first.Changes.Changed != false)
         {
             return withChanges(first.Result, first.Changes);
         }
 
         // Nothing differs yet: look once more a moment later, within one budget, before saying nothing changed
-        var left = before.CallEnds is { } ends ? Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), ends) : SecondLookBudget;
+        var budget = SecondLookDelay + (took * 2 > BeforeReadDeadline ? took * 2 : BeforeReadDeadline);
+        var left = before.CallEnds is { } ends && Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), ends) is var callLeft &&
+            callLeft < budget ? callLeft : budget;
         if (left - SecondLookDelay < MinBeforeRead)
         {
             return withChanges(first.Result, first.Changes with { Changed = null, Warning = NoSecondLook });
@@ -263,8 +265,8 @@ public static class ActionObservation
     /// the front, of that window. Compared is false when there was no usable read to compare (the changes then say why).
     /// </summary>
     /// <param name="readsEnd">When the reads must have ended (a <see cref="Stopwatch"/> timestamp); null for the reads' own
-    /// timeout. Each read gets what is left until then, at most <see cref="BeforeReadDeadline"/>, and the read of the window in
-    /// front is left out when too little is left for it.</param>
+    /// timeout. Each read gets what is left until then, and the read of the window in front is left out when too little is
+    /// left for it.</param>
     private static async Task<(T Result, ObservedChanges Changes, bool Compared)> CompareAsync<T>(
         T result, long window, bool refusedWindow, DesktopState baseline, Func<T, DesktopState, T> withObserved,
         IDesktopStateService desktopState, IWindowService? windows, long? readsEnd, CancellationToken cancellationToken)
@@ -326,17 +328,9 @@ public static class ActionObservation
         }
     }
 
-    /// <summary>The time left until <paramref name="end"/>, at most <see cref="BeforeReadDeadline"/>; null without an end.</summary>
-    private static TimeSpan? TimeLeft(long? end)
-    {
-        if (end is not { } at)
-        {
-            return null;
-        }
-
-        var left = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), at);
-        return left < BeforeReadDeadline ? left : BeforeReadDeadline;
-    }
+    /// <summary>The time left until <paramref name="end"/>; null without an end.</summary>
+    private static TimeSpan? TimeLeft(long? end) =>
+        end is { } at ? Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), at) : null;
 
     /// <summary>The window to observe: the window acted on while it is a window and the action was not refused for it, else null (in front).</summary>
     private static nint? Observed(long window, bool refusedWindow, IWindowService? windows) =>
