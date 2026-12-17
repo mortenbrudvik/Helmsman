@@ -143,6 +143,9 @@ public partial class ElementActionTools
     {
         var timeout = TimeSpan.FromMilliseconds(Math.Clamp(timeoutMs, MinTimeoutMs, MaxTimeoutMs));
 
+        // The read before the action (observe 'changes') gets only what is left of the call's timeout
+        var called = Stopwatch.StartNew();
+
         // The user's yes to acting on the agent's own host window, asked once the window is known (allowHostTarget)
         HostTargetApproval? confirmedHost = null;
         Task<HostTargetApproval?> ConfirmAsync(nint window, string? element) =>
@@ -206,7 +209,8 @@ public partial class ElementActionTools
             if (lookup.Success)
             {
                 confirmedHost = await ConfirmAsync(lookup.WindowHandle, Element(lookup)).ConfigureAwait(false);
-                before = await ActionObservation.BeforeAsync(observe, lookup.WindowHandle, _desktopState, cancellationToken, timeout).ConfigureAwait(false);
+                before = await ActionObservation.BeforeAsync(observe, lookup.WindowHandle, _desktopState, cancellationToken,
+                    timeout - called.Elapsed).ConfigureAwait(false);
             }
 
             if (action == ElementActionKind.MenuPath)
@@ -220,7 +224,7 @@ public partial class ElementActionTools
             }
 
             return await ObserveAsync(await _actions.ActAsync(RequestFor(normalized), cancellationToken).ConfigureAwait(false),
-                observe, cancellationToken, before).ConfigureAwait(false);
+                observe, cancellationToken, before, oneAct: true).ConfigureAwait(false);
         }
 
         var menuFromWindow = action == ElementActionKind.MenuPath && !hasCriteria && (handle != null || window != null);
@@ -244,7 +248,8 @@ public partial class ElementActionTools
             var menuWindow = WindowTargeting.Require(_windowService, handle, window);
             NoteWindow(menuWindow);
             confirmedHost = await ConfirmAsync(menuWindow, element: null).ConfigureAwait(false);
-            var menuBefore = await ActionObservation.BeforeAsync(observe, menuWindow, _desktopState, cancellationToken, timeout).ConfigureAwait(false);
+            var menuBefore = await ActionObservation.BeforeAsync(observe, menuWindow, _desktopState, cancellationToken,
+                timeout - called.Elapsed).ConfigureAwait(false);
             return await ObserveAsync(
                 await MenuPathAsync(menuWindow, startRef: null, value, allowHostTarget, confirmedHost, timeout, scope, cancellationToken)
                     .ConfigureAwait(false),
@@ -329,7 +334,7 @@ public partial class ElementActionTools
         }
 
         return await ObserveAsync(await _actions.ActAsync(RequestFor(found.Ref!), cancellationToken).ConfigureAwait(false),
-            observe, cancellationToken, foundBefore).ConfigureAwait(false);
+            observe, cancellationToken, foundBefore, oneAct: true).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -395,11 +400,22 @@ public partial class ElementActionTools
     /// (of the window in front once that closed) after the action, and with 'screenshot' its capture as image content first;
     /// with 'changes' what changed since <paramref name="before"/>, the read just before the action (none: nothing was done).
     /// </summary>
+    /// <param name="oneAct">The result of one act on one element (not a menu path or a realize that scrolled, which may have
+    /// opened menus or scrolled before they stopped): an element code that refuses the act then means nothing was done.</param>
     private Task<CallToolResult> ObserveAsync(ElementActionResult result, ObserveMode observe, CancellationToken cancellationToken,
-        ObservationBaseline? before = null) =>
+        ObservationBaseline? before = null, bool oneAct = false) =>
         ActionObservation.ResultAsync(result, result.Success, result.WindowHandle, ActionObservation.RefusesWindow(result.ErrorCode), observe,
             (acted, observed) => acted with { Observed = observed }, _desktopState, _windowService, cancellationToken,
-            ActionObservation.Attempted(before, result.ErrorCode), (acted, changes) => acted with { Changes = changes });
+            oneAct && RefusedBeforeActing(result.ErrorCode) ? null : ActionObservation.Attempted(before, result.ErrorCode),
+            (acted, changes) => acted with { Changes = changes });
+
+    /// <summary>
+    /// True for an element code with which one act refuses before it acts: the element is disabled, offscreen or read-only, or
+    /// its window does not respond (or could not be brought to the front). Nothing was done, so nothing is read after it.
+    /// </summary>
+    private static bool RefusedBeforeActing(string? errorCode) => errorCode is nameof(UIElementErrorCode.ElementNotEnabled) or
+        nameof(UIElementErrorCode.ElementOffscreen) or nameof(UIElementErrorCode.ElementReadOnly) or
+        nameof(UIElementErrorCode.NotResponding);
 
     /// <summary>
     /// menu_path (roadmap M3.5): the path's items (<paramref name="path"/>, the value argument), each acted on through

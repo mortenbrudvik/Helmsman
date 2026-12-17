@@ -558,6 +558,10 @@ public class ElementActionToolTests
     [InlineData("TargetDeniedByPolicy")]
     [InlineData("PausedByUser")]
     [InlineData("BlockedByModal")]
+    [InlineData("ElementNotEnabled")]
+    [InlineData("ElementOffscreen")]
+    [InlineData("ElementReadOnly")]
+    [InlineData("NotResponding")]
     public async Task ObserveChanges_ActRefusedBeforeItWasTried_HasNoChanges_AndNoReadAfter(string errorCode)
     {
         var sut = CreateObservingSut();
@@ -575,6 +579,50 @@ public class ElementActionToolTests
 
         result.Payload<ElementActionResult>().Changes.Should().BeNull("a refused act changed nothing");
         reads.Should().Be(1, "only the read before, made before the refusal was known");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ObserveChanges_ReadBefore_GetsOnlyTheTimeTheCallHasLeft(bool menuPath)
+    {
+        // By ref and for a menu path from a window, as by criteria: the read before is bounded by what is left of timeoutMs
+        var sut = CreateObservingSut();
+        var timeouts = new List<TimeSpan>();
+        _desktopState.Setup(s => s.GetStateAsync(It.IsAny<DesktopStateRequest>(), It.IsAny<CancellationToken>()))
+            .Callback((DesktopStateRequest request, CancellationToken _) => timeouts.Add(request.Timeout))
+            .ReturnsAsync((DesktopStateRequest request, CancellationToken _) => new DesktopStateSnapshot(
+                new DesktopState(true, request.Window ?? 0x77, "before", null, SessionLockState.Unlocked, null, null,
+                    new DesktopInputState(false), null, null, null, null, null, null, 9), null));
+        _menuPaths.Setup(m => m.RunAsync(It.IsAny<MenuPathRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ElementActionResult(true, "menu_path", "w2e1", Handle, ElementActionStatus.Done, ElementActionMethod.Invoke));
+
+        _ = menuPath
+            ? await sut.ElementAction(ElementActionKind.MenuPath, handle: Handle, value: "File>Save As", observe: ObserveMode.Changes,
+                timeoutMs: 1000)
+            : await sut.ElementAction(ElementActionKind.Invoke, @ref: "w1e7", observe: ObserveMode.Changes, timeoutMs: 1000);
+
+        timeouts[0].Should().BeLessThan(TimeSpan.FromMilliseconds(1000));
+    }
+
+    [Fact]
+    public async Task ObserveChanges_MenuPathStoppedPartWay_IsStillCompared()
+    {
+        // A path that failed at a later item may have opened menus on the way: its element codes do not mean nothing was done
+        var sut = CreateObservingSut();
+        var reads = 0;
+        _desktopState.Setup(s => s.GetStateAsync(It.IsAny<DesktopStateRequest>(), It.IsAny<CancellationToken>()))
+            .Callback(() => reads++)
+            .ReturnsAsync((DesktopStateRequest request, CancellationToken _) => new DesktopStateSnapshot(
+                new DesktopState(true, request.Window ?? 0x77, "before", null, SessionLockState.Unlocked, null, null,
+                    new DesktopInputState(false), null, null, null, null, null, null, 9), null));
+        _menuPaths.Setup(m => m.RunAsync(It.IsAny<MenuPathRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ElementActionResult(false, "menu_path", "w2e1", Handle, Error: "Disabled.", ErrorCode: "ElementNotEnabled"));
+
+        var result = await sut.ElementAction(ElementActionKind.MenuPath, handle: Handle, value: "File>Save As", observe: ObserveMode.Changes);
+
+        result.Payload<ElementActionResult>().Changes.Should().NotBeNull();
+        reads.Should().BeGreaterThan(1);
     }
 
     [Fact]

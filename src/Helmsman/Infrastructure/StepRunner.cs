@@ -289,6 +289,10 @@ public sealed partial class StepRunner
     /// Called once after the last step that ran, also after a failed one, with the input gate released: what it returns of
     /// <see cref="MaxResultTextLength"/> and <see cref="MaxImages"/> is kept from the steps' results.
     /// </param>
+    /// <param name="spentBefore">
+    /// The part of <paramref name="maxDuration"/> the call spent before the run (run_steps' read before it, for observe
+    /// 'changes'): the steps get the rest. An error still names the whole of maxDuration, the figure the agent asked for.
+    /// </param>
     public async Task<StepRunOutcome> RunAsync(
         nint window,
         IReadOnlyList<CheckedStep> steps,
@@ -297,7 +301,8 @@ public sealed partial class StepRunner
         TimeSpan delayBetweenSteps,
         IProgress<OperationProgress>? progress,
         CancellationToken cancellationToken,
-        Func<CancellationToken, Task<StepRunReserve>>? afterRun)
+        Func<CancellationToken, Task<StepRunReserve>>? afterRun,
+        TimeSpan spentBefore = default)
     {
         ArgumentNullException.ThrowIfNull(steps);
         ArgumentNullException.ThrowIfNull(dispatcher);
@@ -326,7 +331,8 @@ public sealed partial class StepRunner
             }
 
             var held = _time.GetTimestamp();
-            using var budget = new CancellationTokenSource(maxDuration, _time);
+            var stepsTime = spentBefore < maxDuration ? maxDuration - spentBefore : TimeSpan.Zero;
+            using var budget = new CancellationTokenSource(stepsTime, _time);
             using var run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, budget.Token);
 
             // Takeover detection (roadmap M7.4) watches the whole run; its token ends only the waits between steps, so a step
@@ -344,7 +350,7 @@ public sealed partial class StepRunner
                     }
 
                     cancellationToken.ThrowIfCancellationRequested();
-                    var left = maxDuration - _time.GetElapsedTime(held);
+                    var left = stepsTime - _time.GetElapsedTime(held);
                     if (_session.IsPaused)
                     {
                         (stop, stopCode, stopError) = (StepStopReason.Paused, nameof(WindowErrorCode.PausedByUser), Paused(step, during: false));

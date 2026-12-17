@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
@@ -140,9 +141,11 @@ public class StepSequenceTools
                 $"{HostGuard.AncestorsUnknownNoteFor(target)} Nothing was done: name the window you mean to act on.");
         }
 
-        // observe 'changes' compares with a read just before the run; a failed read never stops the run
+        // observe 'changes' compares with a read just before the run; a failed read never stops the run, and its time is the run's
+        var reading = Stopwatch.StartNew();
         var before = await ActionObservation.BeforeAsync(observe, handle, _desktopState, cancellationToken,
             TimeSpan.FromMilliseconds(maxDurationMs)).ConfigureAwait(false);
+        var spentBefore = reading.Elapsed;
         RunObservation? observation = null;
         var run = await _runner.RunAsync(handle, checkedSteps, dispatcher, TimeSpan.FromMilliseconds(maxDurationMs),
             TimeSpan.FromMilliseconds(delayBetweenStepsMs), ToolProgress.ForServices(progress), cancellationToken,
@@ -150,7 +153,7 @@ public class StepSequenceTools
             {
                 observation = await ObserveAsync(handle, observe, before, ct).ConfigureAwait(false);
                 return new StepRunReserve(observation.TextLength, observation.Image == null ? 0 : 1);
-            }).ConfigureAwait(false);
+            }, spentBefore).ConfigureAwait(false);
 
         var shaped = observation == null
             ? run.Result

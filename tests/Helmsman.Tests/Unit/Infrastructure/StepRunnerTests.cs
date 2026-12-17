@@ -739,6 +739,21 @@ public class StepRunnerTests
     }
 
     [Fact]
+    public async Task TimeSpentBeforeTheRun_IsTakenOffItsMaxDuration_AndTheErrorNamesTheWholeMaxDuration()
+    {
+        // run_steps' read before the run (observe 'changes') counts against maxDurationMs: a step that would fit in the whole
+        // of it times out in what is left
+        _dispatcher.Delays["element_action"] = TimeSpan.FromMilliseconds(1_500);
+        var steps = Runner().Check([Step(StepTool.ElementAction, """{ "action": "invoke", "name": "Slow" }""")], _dispatcher);
+
+        var run = await Runner().RunAsync((nint)Window, steps, _dispatcher, TimeSpan.FromMilliseconds(2_000), TimeSpan.Zero, null,
+            CancellationToken.None, afterRun: null, spentBefore: TimeSpan.FromMilliseconds(1_000));
+
+        run.Result.StoppedBy.Should().Be(StepStopReason.TimedOut);
+        run.Result.Error.Should().Contain("maxDurationMs (2000) ran out during step 1");
+    }
+
+    [Fact]
     public async Task AWaitCutToTheTimeLeft_ThatTimesOut_StopsTheRunAsTimedOut()
     {
         _dispatcher.OnCall = call => Thread.Sleep(call.Tool == "wait_for_element" ? (int)call.Args["timeoutMs"]!.GetValue<long>() : 0);
