@@ -228,7 +228,7 @@ public static class ActionObservation
         }
 
         var started = Stopwatch.GetTimestamp();
-        var first = await CompareAsync(result, window, refusedWindow, baseline, withObserved, desktopState, windows, null,
+        var first = await CompareAsync(result, window, refusedWindow, before, withObserved, desktopState, windows, null,
             cancellationToken).ConfigureAwait(false);
         var took = Stopwatch.GetElapsedTime(started);
         if (first.Changes.Changed != false)
@@ -247,7 +247,7 @@ public static class ActionObservation
 
         var lookEnds = Stopwatch.GetTimestamp() + (long)(left.TotalSeconds * Stopwatch.Frequency);
         await Task.Delay(SecondLookDelay, cancellationToken).ConfigureAwait(false);
-        var second = await CompareAsync(result, window, refusedWindow, baseline, withObserved, desktopState, windows, lookEnds,
+        var second = await CompareAsync(result, window, refusedWindow, before, withObserved, desktopState, windows, lookEnds,
             cancellationToken).ConfigureAwait(false);
         return second.Compared
             ? withChanges(second.Result, second.Changes)
@@ -260,7 +260,7 @@ public static class ActionObservation
     private const string SecondLookFailed = "changed is null: nothing differed right after the action, and the second look failed:";
 
     /// <summary>
-    /// <paramref name="baseline"/> compared with a comparison read after the action: of the window read before while it is
+    /// <paramref name="before"/>'s read compared with a comparison read after the action: of the window read before while it is
     /// still a window, else the window the action was for or the window in front; and when another window than before came to
     /// the front, of that window. Compared is false when there was no usable read to compare (the changes then say why).
     /// </summary>
@@ -268,9 +268,10 @@ public static class ActionObservation
     /// timeout. Each read gets what is left until then, and the read of the window in front is left out when too little is
     /// left for it.</param>
     private static async Task<(T Result, ObservedChanges Changes, bool Compared)> CompareAsync<T>(
-        T result, long window, bool refusedWindow, DesktopState baseline, Func<T, DesktopState, T> withObserved,
+        T result, long window, bool refusedWindow, ObservationBaseline before, Func<T, DesktopState, T> withObserved,
         IDesktopStateService desktopState, IWindowService? windows, long? readsEnd, CancellationToken cancellationToken)
     {
+        var baseline = before.State!;
         var gone = windows?.IsValidWindow((nint)baseline.WindowHandle) == false;
         nint? read = !gone && !refusedWindow ? (nint)baseline.WindowHandle : Observed(window, refusedWindow, windows);
         var timeout = TimeLeft(readsEnd);
@@ -300,11 +301,11 @@ public static class ActionObservation
             if (frontRead.State is { } frontState && DesktopStateChanges.Unusable(frontState) == null &&
                 frontState.WindowHandle != baseline.WindowHandle)
             {
-                return (result, DesktopStateChanges.Compare(baseline, frontState, gone), true);
+                return (result, DesktopStateChanges.Compare(baseline, frontState, gone, before.ActedOn), true);
             }
         }
 
-        return (result, DesktopStateChanges.Compare(baseline, after.State, gone), true);
+        return (result, DesktopStateChanges.Compare(baseline, after.State, gone, before.ActedOn), true);
     }
 
     /// <summary>
@@ -350,4 +351,9 @@ public sealed record ObservationBaseline(DesktopState? State, string? Warning)
     /// null for a call without a deadline of its own. The second look after an act that changed nothing stays within it.
     /// </summary>
     internal long? CallEnds { get; init; }
+
+    /// <summary>
+    /// The ref of the element the action was on (element_action), or null: a password field acted on cannot be seen to change.
+    /// </summary>
+    internal string? ActedOn { get; init; }
 }

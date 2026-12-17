@@ -144,6 +144,36 @@ public class ElementInspectionServiceTests
     }
 
     [Fact]
+    public async Task GetFocusedElement_OfAnEditWhoseProviderGivesNoValue_HashesTheEmptyValue()
+    {
+        // Arrange - only no Value pattern, or a value that could not be read, means no hash
+        _tree.Focused = BuildForm(new FakeUiaNode("Edit", "Name") { ProcessId = 4242, ActionPatterns = ["Value"], Value = null });
+
+        // Act
+        var result = await CreateSut().GetFocusedElementAsync(Timeout);
+
+        // Assert
+        result.Element!.Value.Should().BeNull();
+        result.Element.ValueHash.Should().Be(StringComparer.Ordinal.GetHashCode(string.Empty));
+    }
+
+    [Fact]
+    public async Task GetFocusedElement_OfAnEditWhoseValueCannotBeRead_HasNoHash()
+    {
+        // Arrange
+        _tree.Focused = BuildForm(new FakeUiaNode("Edit", "Name")
+        {
+            ProcessId = 4242, ActionPatterns = ["Value"], Value = "Ada", ValueException = new InvalidOperationException("gone")
+        });
+
+        // Act
+        var result = await CreateSut().GetFocusedElementAsync(Timeout);
+
+        // Assert
+        result.Element!.ValueHash.Should().BeNull();
+    }
+
+    [Fact]
     public async Task GetFocusedElement_RunsOnTheWorkerWithTheTimeout()
     {
         // Arrange

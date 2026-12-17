@@ -353,7 +353,7 @@ public class ElementInspectionService : IElementInspectionService
         var interaction = _tree.ReadInteraction(node);
 
         // A password field's value is never read, not even to mask it
-        var whole = !identity.IsPassword && interaction.ActionPatterns.Contains("Value") ? TryReadValue(node) : null;
+        var (read, whole) = !identity.IsPassword && interaction.ActionPatterns.Contains("Value") ? TryReadValue(node) : (false, null);
         var (value, truncated) = Truncate(whole);
 
         var details = new UIElementDetails(
@@ -372,8 +372,9 @@ public class ElementInspectionService : IElementInspectionService
             Value: value,
             ValueTruncated: truncated)
         {
-            // Of the whole value, so that observe 'changes' sees an edit past the cut
-            ValueHash = whole == null ? null : StringComparer.Ordinal.GetHashCode(whole),
+            // Of the whole value, so that observe 'changes' sees an edit past the cut; a provider that gives no value has the
+            // empty one, and only a value that could not be read has no hash
+            ValueHash = read ? StringComparer.Ordinal.GetHashCode(whole ?? string.Empty) : null,
             HasTextPattern = interaction.HasTextPattern
         };
 
@@ -404,16 +405,17 @@ public class ElementInspectionService : IElementInspectionService
         }
     }
 
-    private string? TryReadValue(IUiaNode node)
+    /// <summary>The node's value, and whether it was read: false when the provider refused it.</summary>
+    private (bool Read, string? Value) TryReadValue(IUiaNode node)
     {
         try
         {
-            return _tree.ReadValue(node);
+            return (true, _tree.ReadValue(node));
         }
         catch (Exception)
         {
             // The value is optional; some providers refuse to give it out
-            return null;
+            return (false, null);
         }
     }
 

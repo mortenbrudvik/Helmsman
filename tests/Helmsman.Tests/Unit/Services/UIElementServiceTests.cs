@@ -411,10 +411,35 @@ public class UIElementServiceTests
         byName["Remember me"].Stamp.Should().Be(new ElementStamp(ToggleState: 1));
         byName["Name"].Stamp!.ValueHash.Should().Be(StringComparer.Ordinal.GetHashCode("Ada"));
         byName["Password"].Stamp!.ValueHash.Should().BeNull("a password field's value is never read or hashed");
-        byName["Password"].Stamp!.StatesRead.Should().BeFalse("a value never read cannot show that it changed");
+        byName["Password"].Stamp!.IsPassword.Should().BeTrue("a value never read cannot show that it changed");
+        byName["Password"].Stamp!.StatesRead.Should().BeTrue("only an act on it or the focus in it makes that matter");
         byName["Name"].Stamp!.StatesRead.Should().BeTrue();
         byName["Off"].IsEnabled.Should().BeFalse("a control that became disabled is reported as disabled, not as gone");
         byName["Off"].Stamp!.TextOnly.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GetUIElements_ForComparison_MarksADocumentOrEditWhoseTextOnlyTheTextPatternShows()
+    {
+        // Arrange - from the patterns the level's read brought, with no read of its own
+        Window(
+            new FakeUiaNode("Document", "Notes") { IsKeyboardFocusable = true, OtherPatterns = UiaPatterns.Text },
+            new FakeUiaNode("Edit", "Log") { IsKeyboardFocusable = true, OtherPatterns = UiaPatterns.Text },
+            new FakeUiaNode("Edit", "Name") { IsKeyboardFocusable = true, ActionPatterns = ["Value"], OtherPatterns = UiaPatterns.Text },
+            new FakeUiaNode("Text", "Ready") { OtherPatterns = UiaPatterns.Text },
+            new FakeUiaNode("Document", "Page") { IsKeyboardFocusable = true });
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle,
+            filter: new UIElementFilter(InteractableOnly: true) { ForComparison = true });
+
+        // Assert
+        var byName = result.Elements!.ToDictionary(e => e.Name!);
+        byName["Notes"].Stamp!.TextUnread.Should().BeTrue();
+        byName["Log"].Stamp!.TextUnread.Should().BeTrue();
+        byName["Name"].Stamp!.TextUnread.Should().BeFalse("its value is compared");
+        byName["Ready"].Stamp!.TextUnread.Should().BeFalse("a text is compared by its name");
+        byName["Page"].Stamp!.TextUnread.Should().BeFalse("it has no Text pattern");
     }
 
     [Fact]

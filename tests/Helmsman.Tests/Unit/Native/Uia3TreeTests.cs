@@ -213,6 +213,41 @@ public class Uia3TreeTests
     #region Cached children
 
     [Fact]
+    public void GetChildElements_WithStamps_HashesAnEmptyValueAsEmpty_AndMarksAPasswordField_WithoutReadingItsValue()
+    {
+        // Arrange - an edit whose provider gives no value has the empty value; only a value that could not be read has no hash
+        var sut = CreateSut();
+        var window = new Mock<IUIAutomationElement>();
+        var node = NodeOf(sut, window);
+        var empty = Cached("Name", 50004, runtimeId: [1], availablePatternProperties: [UiaIds.IsValuePatternAvailableProperty]);
+        var unreadable = Cached("City", 50004, runtimeId: [2], availablePatternProperties: [UiaIds.IsValuePatternAvailableProperty]);
+        var password = Cached("Pin", 50004, runtimeId: [3], availablePatternProperties: [UiaIds.IsValuePatternAvailableProperty]);
+        password.Setup(e => e.GetCachedPropertyValue(UiaIds.IsPasswordProperty)).Returns(true);
+        var emptyValue = Cached("Name", 50004, runtimeId: [1]);
+        emptyValue.Setup(e => e.GetCachedPropertyValue(UiaIds.ValueValueProperty)).Returns(null!);
+        var unreadableValue = Cached("City", 50004, runtimeId: [2]);
+        var children = ArrayOf(empty, unreadable, password);
+        var values = ArrayOf(emptyValue, unreadableValue);
+        window.Setup(e => e.FindAllBuildCache(TreeScope.TreeScope_Children, _controlView.Object, It.IsAny<IUIAutomationCacheRequest>()))
+            .Returns(children.Object);
+        window.Setup(e => e.FindAllBuildCache(TreeScope.TreeScope_Children,
+                It.Is<IUIAutomationCondition>(c => c != _controlView.Object), It.IsAny<IUIAutomationCacheRequest>()))
+            .Returns(values.Object);
+
+        // Act
+        var elements = sut.GetChildElements(node, withStamps: true, CancellationToken.None);
+
+        // Assert
+        elements[0].Stamp!.ValueHash.Should().Be(StringComparer.Ordinal.GetHashCode(string.Empty));
+        elements[0].Stamp!.StatesRead.Should().BeTrue();
+        elements[1].Stamp!.ValueHash.Should().BeNull("the provider did not give the value");
+        elements[1].Stamp!.StatesRead.Should().BeFalse();
+        elements[2].Stamp!.ValueHash.Should().BeNull();
+        elements[2].Stamp!.IsPassword.Should().BeTrue();
+        elements[2].Stamp!.StatesRead.Should().BeTrue("a password field matters only when the focus is in it or the act was on it");
+    }
+
+    [Fact]
     public void GetChildElements_FetchesTheLevelInOneCall_WithItsCachedProperties()
     {
         // Arrange

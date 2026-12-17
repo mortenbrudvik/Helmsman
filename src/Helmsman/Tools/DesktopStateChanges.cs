@@ -52,10 +52,18 @@ public static partial class DesktopStateChanges
 
     /// <summary>What changed from <paramref name="before"/> to <paramref name="after"/>.</summary>
     /// <param name="beforeWindowGone">True when the window read before is no window any more.</param>
-    public static ObservedChanges Compare(DesktopState before, DesktopState after, bool beforeWindowGone)
+    public static ObservedChanges Compare(DesktopState before, DesktopState after, bool beforeWindowGone) =>
+        Compare(before, after, beforeWindowGone, actedOn: null);
+
+    /// <inheritdoc cref="Compare(DesktopState, DesktopState, bool)"/>
+    /// <param name="actedOn">The ref of the element the action was on (element_action), or null: when it is a password
+    /// field, whose value is never read, nothing differing does not mean that nothing changed.</param>
+    public static ObservedChanges Compare(DesktopState before, DesktopState after, bool beforeWindowGone, string? actedOn)
     {
         ArgumentNullException.ThrowIfNull(before);
         ArgumentNullException.ThrowIfNull(after);
+        var beforeLines = Parse(before.Elements);
+        var afterLines = Parse(after.Elements);
 
         var foreground = after.Foreground is { } front && front.Handle != before.Foreground?.Handle ? front : null;
         var beforePopups = before.Popups ?? [];
@@ -64,19 +72,21 @@ public static partial class DesktopStateChanges
         var closed = beforePopups.Where(b => afterPopups.All(p => p.Handle != b.Handle)).Select(b => b.Handle).ToList();
 
         // What the reads cannot show: a password's value and the text of a terminal or a document are never read, and a value
-        // read in one of them only is no change
+        // read in one of them only is no change. The focus is read across the desktop: in another window it tells nothing
+        // about this one
         string? focus = null;
         bool? valueChanged = null;
         string? unseen = null;
         if (after.Focus is { } now)
         {
+            var inWindow = now.WindowHandle is not { } focusWindow || focusWindow == after.WindowHandle;
             if (before.Focus is not { } was || !SameElement(was, now))
             {
                 focus = FocusLine(now);
             }
             else if (now.IsPassword == true || was.IsPassword == true)
             {
-                unseen = PasswordUnseen;
+                unseen = inWindow ? PasswordUnseen : null;
             }
             else if (now.ValueStamp is { } nowValue && was.ValueStamp is { } wasValue)
             {
@@ -86,8 +96,10 @@ public static partial class DesktopStateChanges
             {
                 unseen = StatesUnseen;
             }
-            else if (now.ContentUnread || was.ContentUnread)
+            else if ((now.ContentUnread || was.ContentUnread) && inWindow &&
+                     !afterLines.Any(l => l.HasLines && l.Ref != null && l.Ref == now.Ref))
             {
+                // Unless its content shows as the lines inside it, as a web page's does
                 unseen = TextUnseen;
             }
         }
@@ -106,8 +118,6 @@ public static partial class DesktopStateChanges
             Truncated: truncated,
             Errors: errors);
 
-        var beforeLines = Parse(before.Elements);
-        var afterLines = Parse(after.Elements);
         if (after.WindowHandle != before.WindowHandle)
         {
             // Another window was read (the one acted on closed, or another took the front): its lines are all new to the agent
@@ -167,25 +177,34 @@ public static partial class DesktopStateChanges
             return changes with { Changed = true };
         }
 
-        // A truncated read in which nothing differs may still hide a change past its cap, and a line whose states one of the
-        // reads did not hold a toggle or a value that changed: unknown, not unchanged
-        unseen ??= beforeLines.Concat(afterLines).Any(l => l.Stamp is not { StatesRead: true }) ? StatesUnseen : null;
-        return truncated == true ? changes with { Changed = null }
-            : unseen != null ? changes with { Changed = null, Warning = unseen }
-            : changes;
+        // A truncated read in which nothing differs may still hide a change past its cap, a line whose states one of the
+        // reads did not hold a toggle or a value that changed, a text pane with no lines inside it a change to its text, and a
+        // password field acted on a new value: unknown, not unchanged
+        var lines = beforeLines.Concat(afterLines).ToList();
+        unseen ??= truncated == true ? TruncatedUnseen
+            : actedOn != null && lines.Any(l => l.Ref == actedOn && l.Stamp is { IsPassword: true }) ? PasswordUnseen
+            : lines.Any(l => l.Stamp is not { StatesRead: true }) ? StatesUnseen
+            : lines.Any(l => l.Stamp is { TextUnread: true } && !l.HasLines) ? TextUnseen
+            : null;
+        return unseen != null ? changes with { Changed = null, Warning = unseen } : changes;
     }
 
-    /// <summary>Why nothing differing does not mean that nothing changed: the focused element is a password field.</summary>
+    /// <summary>Why nothing differing does not mean that nothing changed: the action was on, or the focus is in, a password field.</summary>
     private const string PasswordUnseen =
-        "changed is null: nothing differs, but the focus is in a password field, whose value is never read.";
+        "changed is null: nothing differs, but the focus is in, or the action was on, a password field, whose value is never read.";
 
-    /// <summary>Why nothing differing does not mean that nothing changed: the focused element's content is not a value.</summary>
+    /// <summary>Why nothing differing does not mean that nothing changed: an element's content is not a value.</summary>
     private const string TextUnseen =
-        "changed is null: nothing differs, but the focused element's text is not read, so a change to it cannot be seen.";
+        "changed is null: nothing differs, but the text of an element in the window (a terminal, a document or an edit without " +
+        "a value) is not read, so a change to it cannot be seen.";
 
     /// <summary>Why nothing differing does not mean that nothing changed: some states or values were not read.</summary>
     private const string StatesUnseen =
-        "changed is null: nothing differs, but some elements' states or values were not read (a password field's never are).";
+        "changed is null: nothing differs, but some elements' states or values were not read.";
+
+    /// <summary>Why nothing differing does not mean that nothing changed: a read stopped at its limit.</summary>
+    private const string TruncatedUnseen =
+        "changed is null: nothing differs, but a read stopped at its limit, so a change past it cannot be seen.";
 
     /// <summary>The lines new, gone and changed, and how many only moved.</summary>
     private static (List<Line> Added, List<Line> Removed, List<Line> Updated, int Moved) Diff(List<Line> before, List<Line> after)
@@ -392,6 +411,7 @@ public static partial class DesktopStateChanges
         }
 
         string? section = null;
+        var sectionStart = 0;
         foreach (var raw in text.Split('\n'))
         {
             var line = raw.Trim();
@@ -403,6 +423,7 @@ public static partial class DesktopStateChanges
             if (line.StartsWith('#'))
             {
                 section = line;
+                sectionStart = lines.Count;
                 continue;
             }
 
@@ -410,8 +431,14 @@ public static partial class DesktopStateChanges
             var first = space < 0 ? line : line[..space];
             var elementRef = RefPattern().IsMatch(first) ? first : null;
             var bounds = BoundsPattern().Match(line);
+            var indent = raw.Length - raw.TrimStart().Length;
+            if (lines.Count > sectionStart && lines[^1].Indent < indent)
+            {
+                lines[^1] = lines[^1] with { HasLines = true };
+            }
+
             lines.Add(new Line(line, elementRef, bounds.Success ? line.Remove(bounds.Index, bounds.Length) : line,
-                bounds.Success ? bounds.Value : null, section));
+                bounds.Success ? bounds.Value : null, section) { Indent = indent });
         }
 
         // The stamps follow the lines one for one; a list that does not fit them is not used
@@ -470,6 +497,12 @@ public static partial class DesktopStateChanges
 
         /// <summary>A text that is not interactable: added or removed, it is counted, not listed.</summary>
         public bool TextOnly => Stamp?.TextOnly == true;
+
+        /// <summary>How far the line was indented in the read.</summary>
+        public int Indent { get; init; }
+
+        /// <summary>True when the next line of the read lies inside this one's element.</summary>
+        public bool HasLines { get; init; }
     }
 
     [GeneratedRegex(@"^w\d+e\d+$")]

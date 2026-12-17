@@ -386,8 +386,9 @@ public sealed class Uia3Tree : IUiaTree
     /// <remarks>
     /// With stamps the call caches the states and the password flag with the walk's properties. The values come from one more
     /// call, made only when the level has an element with a value that is no password field: its condition leaves password
-    /// fields out, so UI Automation never reads their values, and only a hash of each value is kept. An element with a value
-    /// that has no hash (a password field, a value that could not be read) is stamped as not read in full.
+    /// fields out, so UI Automation never reads their values, and only a hash of each value is kept (an element whose
+    /// provider gives no value has the empty one). A password field is stamped as one; another element with a value that has
+    /// no hash (a value that could not be read) is stamped as not read in full.
     /// </remarks>
     public IReadOnlyList<UiaElement> GetChildElements(IUiaNode node, bool withStamps, CancellationToken cancellationToken)
     {
@@ -408,8 +409,9 @@ public sealed class Uia3Tree : IUiaTree
             {
                 var child = array!.GetElement(i);
                 var read = ToElement(child);
-                read = read with { Stamp = StampOf(child) };
-                withValue |= (read.Patterns & UiaPatterns.Value) != 0 && !CachedBool(child, UiaIds.IsPasswordProperty);
+                var password = CachedBool(child, UiaIds.IsPasswordProperty);
+                read = read with { Stamp = StampOf(child) with { IsPassword = password } };
+                withValue |= (read.Patterns & UiaPatterns.Value) != 0 && !password;
                 elements.Add(read);
             }
 
@@ -424,10 +426,11 @@ public sealed class Uia3Tree : IUiaTree
             for (var i = 0; i < (values?.Length ?? 0); i++)
             {
                 var valued = values!.GetElement(i);
+                // An empty value can come as null; the "not supported" object is a value that could not be read
                 if (valued.GetCachedPropertyValue(UiaIds.RuntimeIdProperty) is int[] { Length: > 0 } runtimeId &&
-                    valued.GetCachedPropertyValue(UiaIds.ValueValueProperty) is string value)
+                    valued.GetCachedPropertyValue(UiaIds.ValueValueProperty) is var value && value is string or null)
                 {
-                    hashes[string.Join('.', runtimeId)] = StringComparer.Ordinal.GetHashCode(value);
+                    hashes[string.Join('.', runtimeId)] = StringComparer.Ordinal.GetHashCode((string?)value ?? string.Empty);
                 }
             }
 
@@ -438,9 +441,9 @@ public sealed class Uia3Tree : IUiaTree
         });
     }
 
-    /// <summary><paramref name="elements"/>, each with a value but no hash of it stamped as not read in full.</summary>
+    /// <summary><paramref name="elements"/>, each with a value but no hash of it stamped as not read in full, password fields aside.</summary>
     private static List<UiaElement> WithUnreadValues(List<UiaElement> elements) =>
-        elements.Select(e => (e.Patterns & UiaPatterns.Value) != 0 && e.Stamp is { ValueHash: null } stamp
+        elements.Select(e => (e.Patterns & UiaPatterns.Value) != 0 && e.Stamp is { ValueHash: null, IsPassword: false } stamp
             ? e with { Stamp = stamp with { StatesRead = false } }
             : e).ToList();
 

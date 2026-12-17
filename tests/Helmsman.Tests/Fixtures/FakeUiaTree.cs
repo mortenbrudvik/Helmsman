@@ -268,8 +268,8 @@ public sealed class FakeUiaTree : IUiaTree
 
     /// <summary>
     /// <see cref="GetChildElements(IUiaNode, CancellationToken)"/>, and with <paramref name="withStamps"/> each child's
-    /// <see cref="FakeUiaNode.Stamp"/> (an empty stamp when none is set) with the hash of its value unless it is a password
-    /// field, as the UIA3 engine reads them; an element with a value but no hash is stamped as not read in full. Each stamped
+    /// <see cref="FakeUiaNode.Stamp"/> (an empty stamp when none is set) with the hash of its value (an empty one when it has
+    /// none) unless it is a password field, which is marked so, as the UIA3 engine reads them. Each stamped
     /// fetch is counted in <see cref="StampedFetches"/>. With <see cref="ReadsStamps"/> false, no stamps, as a tree that reads
     /// no states (the UIA2 engine, the interface's default).
     /// </summary>
@@ -285,11 +285,11 @@ public sealed class FakeUiaTree : IUiaTree
         var fakes = Fake(node).Children;
         return children.Select((child, i) =>
         {
-            var hash = fakes[i].IsPassword || fakes[i].Value == null ? (int?)null : StringComparer.Ordinal.GetHashCode(fakes[i].Value!);
-            var stamp = (fakes[i].Stamp ?? new ElementStamp()) with { ValueHash = hash };
+            var valued = (child.Patterns & UiaPatterns.Value) != 0 && !fakes[i].IsPassword;
+            var hash = valued ? StringComparer.Ordinal.GetHashCode(fakes[i].Value ?? string.Empty) : (int?)null;
             return child with
             {
-                Stamp = (child.Patterns & UiaPatterns.Value) != 0 && hash == null ? stamp with { StatesRead = false } : stamp
+                Stamp = (fakes[i].Stamp ?? new ElementStamp()) with { ValueHash = hash, IsPassword = fakes[i].IsPassword }
             };
         }).ToList();
     }

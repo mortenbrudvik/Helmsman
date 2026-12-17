@@ -81,8 +81,8 @@ public record UIElementInfo(
 /// <param name="ValueHash">A hash of the Value pattern's whole value as UI Automation returned it (the value itself is not
 /// kept); never set for a password field, whose value is never read.</param>
 /// <param name="StatesRead">False when the element may have a state or a value this stamp does not hold: its level was read
-/// one element at a time, it was read on its own, or it is a password field. A comparison that finds nothing changed then
-/// cannot say so.</param>
+/// one element at a time, it was read on its own, or its value could not be read. A comparison that finds nothing changed
+/// then cannot say so.</param>
 public sealed record ElementStamp(
     bool TextOnly = false,
     int? ToggleState = null,
@@ -90,7 +90,20 @@ public sealed record ElementStamp(
     int? ExpandCollapseState = null,
     double? RangeValue = null,
     int? ValueHash = null,
-    bool StatesRead = true);
+    bool StatesRead = true)
+{
+    /// <summary>
+    /// True for a password field: its value is never read, so a comparison cannot see it change. That matters only when the
+    /// focus is in it or the action was on it.
+    /// </summary>
+    public bool IsPassword { get; init; }
+
+    /// <summary>
+    /// True for a document or an edit whose content only the Text pattern shows (it has no Value pattern), which is never
+    /// read: unless the read holds lines inside it, a change to that content cannot be seen.
+    /// </summary>
+    public bool TextUnread { get; init; }
+}
 
 /// <summary>
 /// Result of a UI element retrieval operation.

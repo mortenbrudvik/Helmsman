@@ -406,7 +406,9 @@ public partial class ElementActionTools
         ObservationBaseline? before = null, bool oneAct = false) =>
         ActionObservation.ResultAsync(result, result.Success, result.WindowHandle, ActionObservation.RefusesWindow(result.ErrorCode), observe,
             (acted, observed) => acted with { Observed = observed }, _desktopState, _windowService, cancellationToken,
-            oneAct && RefusedBeforeActing(result.ErrorCode) ? null : ActionObservation.Attempted(before, result.ErrorCode),
+            oneAct && RefusedBeforeActing(result.ErrorCode) ? null
+                : oneAct && ActionObservation.Attempted(before, result.ErrorCode) is { } attempted ? attempted with { ActedOn = result.Ref }
+                : ActionObservation.Attempted(before, result.ErrorCode),
             (acted, changes) => acted with { Changes = changes });
 
     /// <summary>

@@ -1290,20 +1290,23 @@ public class UIElementService : IUIElementService
         }
 
         /// <summary>
-        /// The element's stamp for a comparison read: the states its level's read brought, and whether it is a text that is
-        /// not interactable. Without them (a level read one element at a time, an element read on its own, a tree that reads
+        /// The element's stamp for a comparison read: the states its level's read brought, whether it is a text that is not
+        /// interactable, and whether it is a document or an edit whose content only the Text pattern shows. Without them (a level read one element at a time, an element read on its own, a tree that reads
         /// no states) the stamp says its states were not read, unless the element has no pattern with a state or a value: a
         /// text that is not interactable has none, and neither has an element whose patterns were read and hold none.
         /// </summary>
         private static ElementStamp StampOf(Candidate candidate, bool textOnly)
         {
+            // A document or an edit whose content only the Text pattern shows: that text is never read
+            var textUnread = candidate.Cached is { Properties.ControlType: "Document" or "Edit" } element &&
+                             (element.Patterns & (UiaPatterns.Text | UiaPatterns.Value)) == UiaPatterns.Text;
             if (candidate.Cached?.Stamp is { } stamp)
             {
-                return stamp with { TextOnly = textOnly };
+                return stamp with { TextOnly = textOnly, TextUnread = textUnread };
             }
 
             var stateless = textOnly || (candidate.Cached is { } cached && (cached.Patterns & StatePatterns) == 0);
-            return new ElementStamp(TextOnly: textOnly, StatesRead: stateless);
+            return new ElementStamp(TextOnly: textOnly, StatesRead: stateless) { TextUnread = textUnread };
         }
 
         /// <summary>

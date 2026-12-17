@@ -180,8 +180,122 @@ public class DesktopStateChangesTests
             beforeWindowGone: false);
 
         Assert.Null(changes.Changed);
-        Assert.Equal("changed is null: nothing differs, but the focused element's text is not read, so a change to it cannot be seen.",
-            changes.Warning);
+        Assert.Equal(TextUnseen, changes.Warning);
+    }
+
+    private const string TextUnseen =
+        "changed is null: nothing differs, but the text of an element in the window (a terminal, a document or an edit without " +
+        "a value) is not read, so a change to it cannot be seen.";
+
+    private const string Pane =
+        "w1e1 Window 'Editor' @0,0 800x600\n" +
+        "  w1e2 Document 'Notes' @0,30 800x570\n" +
+        "  w1e3 Button 'Save' @10,0 80x24";
+
+    [Fact]
+    public void Compare_AnUnfocusedTextPaneWithoutLines_NothingDiffers_IsUnknownNotUnchanged()
+    {
+        // A document whose content only the Text pattern shows, and no line of the read lies inside it: its text is never read
+        var pane = new ElementStamp { TextUnread = true };
+
+        var changes = DesktopStateChanges.Compare(Stamped(Pane, new ElementStamp(), pane, new ElementStamp()),
+            Stamped(Pane, new ElementStamp(), pane, new ElementStamp()), beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Equal(TextUnseen, changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_AnUnfocusedTextPaneWithoutLines_SomethingElseDiffers_IsChanged()
+    {
+        var pane = new ElementStamp { TextUnread = true };
+        var after = Pane.Replace("'Save'", "'Save all'", StringComparison.Ordinal);
+
+        var changes = DesktopStateChanges.Compare(Stamped(Pane, new ElementStamp(), pane, new ElementStamp()),
+            Stamped(after, new ElementStamp(), pane, new ElementStamp()), beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Null(changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_ATextPaneWithLinesInside_IsRead_NothingDiffers_IsUnchanged()
+    {
+        // A web page's document: its content shows as the lines inside it, which are compared
+        const string page = "w1e1 Window 'Browser' @0,0 800x600\n  w1e2 Document 'Page' @0,30 800x570\n    w1e3 Link 'Home' @10,40 60x20";
+        var pane = new ElementStamp { TextUnread = true };
+
+        var changes = DesktopStateChanges.Compare(Stamped(page, new ElementStamp(), pane, new ElementStamp()),
+            Stamped(page, new ElementStamp(), pane, new ElementStamp()), beforeWindowGone: false);
+
+        Assert.False(changes.Changed);
+        Assert.Null(changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_AWindowOfOrdinaryEditsAndTexts_NothingDiffers_IsUnchanged()
+    {
+        const string form = "w1e1 Window 'Form' @0,0 800x600\n  w1e2 Text 'Name' @10,10 60x20\n  w1e3 Edit 'Name' @80,10 200x20\n" +
+                            "  w1e4 Edit 'City' @80,40 200x20";
+        var stamps = new ElementStamp?[] { new(), new(TextOnly: true), new(ValueHash: 3), new(ValueHash: 4) };
+
+        var changes = DesktopStateChanges.Compare(Stamped(form, stamps), Stamped(form, stamps), beforeWindowGone: false);
+
+        Assert.False(changes.Changed);
+        Assert.Null(changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_AFocusedDocumentWithLinesInside_IsRead_NothingDiffers_IsUnchanged()
+    {
+        // A focused web page: no value, but its content is the lines inside it
+        const string page = "w1e1 Window 'Browser' @0,0 800x600\n  w1e2 Document 'Page' @0,30 800x570\n    w1e3 Link 'Home' @10,40 60x20";
+        var focus = Focus("w1e2", "Document", "Page", null) with { ContentUnread = true };
+
+        var changes = DesktopStateChanges.Compare(Read(page) with { Focus = focus }, Read(page) with { Focus = focus },
+            beforeWindowGone: false);
+
+        Assert.False(changes.Changed);
+        Assert.Null(changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_FocusInAnotherWindow_DoesNotCount_NothingDiffers_IsUnchanged()
+    {
+        // The focus is read across the desktop: a terminal or a password field in another window says nothing about this one
+        var terminal = Focus("w2e1", "Document", "Terminal", null) with { ContentUnread = true, WindowHandle = 0x999 };
+        var password = Focus("w2e2", "Edit", "Pin", null, password: true) with { WindowHandle = 0x999 };
+
+        var withTerminal = DesktopStateChanges.Compare(Read(Form) with { Focus = terminal }, Read(Form) with { Focus = terminal },
+            beforeWindowGone: false);
+        var withPassword = DesktopStateChanges.Compare(Read(Form) with { Focus = password }, Read(Form) with { Focus = password },
+            beforeWindowGone: false);
+
+        Assert.False(withTerminal.Changed);
+        Assert.False(withPassword.Changed);
+    }
+
+    [Fact]
+    public void Compare_APasswordFieldInTheWindow_NotFocusedNorActedOn_NothingDiffers_IsUnchanged()
+    {
+        var stamps = new ElementStamp?[] { new(), new() { IsPassword = true }, new(), new() };
+
+        var changes = DesktopStateChanges.Compare(Stamped(Form, stamps), Stamped(Form, stamps), beforeWindowGone: false);
+
+        Assert.False(changes.Changed);
+        Assert.Null(changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_APasswordFieldActedOn_NothingDiffers_IsUnknownNotUnchanged()
+    {
+        // element_action's set_value on a password field it never focused: its value is never read
+        var stamps = new ElementStamp?[] { new(), new() { IsPassword = true }, new(), new() };
+
+        var changes = DesktopStateChanges.Compare(Stamped(Form, stamps), Stamped(Form, stamps), beforeWindowGone: false, actedOn: "w1e2");
+
+        Assert.Null(changes.Changed);
+        Assert.Contains("password", changes.Warning, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -474,7 +588,8 @@ public class DesktopStateChangesTests
         const string before = "w1e1 Window 'Form' @0,0 800x600";
         const string after = "w1e1 Window 'Form' @0,0 800x600\n  w1e6 Text 'Saved' @0,580 100x20";
 
-        var changes = DesktopStateChanges.Compare(Stamped(before, null), Stamped(after, null, new ElementStamp(TextOnly: true)),
+        var changes = DesktopStateChanges.Compare(Stamped(before, (ElementStamp?)null),
+            Stamped(after, null, new ElementStamp(TextOnly: true)),
             beforeWindowGone: false);
 
         Assert.True(changes.Changed);
@@ -506,6 +621,8 @@ public class DesktopStateChangesTests
 
         Assert.Null(changes.Changed);
         Assert.True(changes.Truncated);
+        Assert.Equal("changed is null: nothing differs, but a read stopped at its limit, so a change past it cannot be seen.",
+            changes.Warning);
     }
 
     [Fact]
