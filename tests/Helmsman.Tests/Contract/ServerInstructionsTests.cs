@@ -28,10 +28,12 @@ public partial class ServerInstructionsTests
     /// budgets): they sit in the agent's context for the whole session. A ratchet, not a margin, at the measured size: 747
     /// tokens (2,987 bytes), December 2026, when it replaced a cap of 3,000 characters; then 868 tokens (3,470 bytes) after
     /// they taught the fast path: read once, act by name with ElementNotFound's candidates, trust observe 'changes', one
-    /// run_steps call for a known sequence, a screenshot only for what the element tree lacks (+121, of at most 150). When a
+    /// run_steps call for a known sequence, a screenshot only for what the element tree lacks (+121, of at most 150); then 888
+    /// tokens (3,550 bytes) after changed false was said for shortly after the act, a later change or another window's not
+    /// seen (+20, of at most about 20). When a
     /// change adds a rule on purpose, raise it in the same change by what the failure message measures.
     /// </summary>
-    private const int InstructionsTokenBudget = 868;
+    private const int InstructionsTokenBudget = 888;
 
     [Fact]
     public void TheInstructions_StayWithinTheirTokenBudget()

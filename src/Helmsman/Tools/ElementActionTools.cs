@@ -136,7 +136,7 @@ public partial class ElementActionTools
         [Description("What to return about the desktop after the action: 'none' (default), 'state' (get_desktop_state's default " +
                      "observation of the element's window, or of the window in front once that closed, as observed; needs " +
                      "get_desktop_state to be served) or 'screenshot' (as state, plus a capture of that window as image content with " +
-                     "a captureId; needs capture_window to be served too) or 'changes' (only what the action changed, as changes; changed false: no element, name, state or value differs).")]
+                     "a captureId; needs capture_window to be served too) or 'changes' (only what the action changed, as changes; changed false: nothing in the window changed shortly after).")]
         ObserveMode observe = ObserveMode.None,
         McpServer? server = null,
         CancellationToken cancellationToken = default)

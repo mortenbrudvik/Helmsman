@@ -166,11 +166,12 @@ public class ToolPayloadBudgetTests
     /// parameter and sentence) (+244);
     /// then 67,705 tokens, 270,820 bytes after the review of observe 'changes': what changed false means in the observe
     /// descriptions, and run_steps' observe sentence on its deadline and on a long observation (+112);
+    /// then 67,711 tokens, 270,841 bytes after changed false was said for shortly after the act in the observe descriptions (+6);
     /// DefaultToolListTokenBudget measures the tools served by default), so every addition to the surface is a decision. When a change
     /// adds to the surface on purpose, raise it in the same change by what the failure message measures; when a change
     /// trims descriptions, lower it.
     /// </summary>
-    public const int ToolListTokenBudget = 67_705;
+    public const int ToolListTokenBudget = 67_711;
 
     /// <summary>
     /// The token budget of the default tools/list (roadmap M6.1): the tools a server started without HELMSMAN_TOOLSETS,
@@ -201,21 +202,23 @@ public class ToolPayloadBudgetTests
     /// then 57,209 tokens (228,836 bytes) after the HELMSMAN_ settings, as for ToolListTokenBudget (+2);
     /// then 57,247 tokens (228,986 bytes) after the capture warnings CaptureUnchangedAfterInput and ExclusiveFullscreen, as for ToolListTokenBudget (+38);
     /// then 57,491 tokens (229,962 bytes) after observe 'changes' and run_steps' observe, as for ToolListTokenBudget (+244);
-    /// then 57,604 tokens (230,413 bytes) after the review of observe 'changes', as for ToolListTokenBudget (+113).
+    /// then 57,604 tokens (230,413 bytes) after the review of observe 'changes', as for ToolListTokenBudget (+113);
+    /// then 57,609 tokens (230,434 bytes) after changed false shortly after the act, as for ToolListTokenBudget (+5).
     /// A tool in a toolset that is off by default never moves it; a change to the default
     /// surface raises it by what the failure message measures, in the same change, or lowers it.
     /// </summary>
-    public const int DefaultToolListTokenBudget = 57_604;
+    public const int DefaultToolListTokenBudget = 57_609;
 
     /// <summary>
     /// The token budget of the tools/list a server started with HELMSMAN_TOOLSETS=lean serves: the small surface for agents
     /// that should finish desktop tasks fast, which re-read the tool list on every round. A ratchet like
     /// <see cref="DefaultToolListTokenBudget"/>, at the measured size: 23,279 tokens (93,115 bytes, 19 tools; December
     /// 2026, with close_window, scroll and wait_for_window, which the review added); then 23,538 tokens (94,152 bytes) with
-    /// observe 'changes' and its review merged, as for ToolListTokenBudget on the lean tools (+259). A tool that would raise
+    /// observe 'changes' and its review merged, as for ToolListTokenBudget on the lean tools (+259); then 23,541 tokens
+    /// (94,164 bytes) after changed false shortly after the act, as for ToolListTokenBudget (+3). A tool that would raise
     /// it must be worth more to every lean session than what it costs each round.
     /// </summary>
-    public const int LeanToolListTokenBudget = 23_538;
+    public const int LeanToolListTokenBudget = 23_541;
 
     /// <summary>
     /// The tools of the lean preset with the always-on server toolset, pinned: a tool joins or leaves it as a decision, with
@@ -255,7 +258,7 @@ public class ToolPayloadBudgetTests
         ["monitors"] = 212, // 176 with the monitor name that is not friendlyName (the review's description pass); 167: get_monitors alone since M6.1b (314 with get_primary_monitor and list_screens; 118 before M6.7's identity fields)
         ["capture"] = 6_329, // 6,281 with the captures' default folder after the rename to Helmsman (6,288 before); 6,293 with the monitor's device name (the review's second description pass); 6,291 without the default-size sentence the format and maxDimension parameters repeat, with a capture's last 32 (the review's description pass); 6,388 after the review fixes; 6,390 without take_screenshot's monitorIndex (3.0.0); 6,419 after M7.1b's includeCursor and gridSpacing on take_screenshot, capture_region and capture_window and capture_region's zoom (+322); 6,097 after M7.1's captureMethod on capture_window and capture_with_elements (+147); before it: 5,914 (5,856 before M6.7's monitor on take_screenshot)
         ["elements"] = 8_359, // 8,347 with get_desktop_state's sessionLock (issue #18); 8,323 with denied embedded elements on the reads and clamped ranges said so (the review's description pass); 8,282 with get_ui_elements' text default (3.0.0); 8,262 before
-        ["input"] = 15_877, // 15,877 with what changed false means in the shared observe sentence (+70); 15,776 with observe 'changes' in the shared observe sentence (+109); 15,636 at 4.0.0, measured after the review fixes; 15,631 with the narrower allowlist and mouse modifiers refused for the host (+47); 15,584 with the allowlist for the host in allowHostTarget's description (+187); 15,397 with the paste, drag and right or middle click refusal for the host and respond_to_dialog's read (+142); 15,255 with the whole input shown in allowHostTarget's question and TextTooLong over 300 characters (+150); 15,105 with send_keys' and press_keys' Win+R and Win+X sentence (+46); 15,059 with allowHostTarget's question to the user in the allowHostTarget descriptions (+108); 14,915 with file_dialog's replace prompt answered when it names the file in full and press_keys' ABNT keys told from the VK_OEM ones (the follow-up to the docs pass); 14,900 with press_keys' oem_comma, oem_period, oem_102, abnt_c1 and abnt_c2 (the docs pass's cross-file notes); 14,888 with the shorter pause sentence every input tool carries, and drag's and type_text's (input is paused, not only by the user), and mouse_click's windowHandle sentence (the review's second description pass); 14,948 with UserInterrupted on type_text and drag, file_dialog's extensionless overwrite and clamped ranges said so (the review's description pass); 14,838: 10 tools, with scroll's modifiers and press_keys' oem key names (issue #8; 14,758 before; 19,415 with the click trio before M6.1b)
+        ["input"] = 15_882, // 15,882 with changed false shortly after the act in the shared observe sentence (+5); 15,877 with what changed false means in the shared observe sentence (+70); 15,776 with observe 'changes' in the shared observe sentence (+109); 15,636 at 4.0.0, measured after the review fixes; 15,631 with the narrower allowlist and mouse modifiers refused for the host (+47); 15,584 with the allowlist for the host in allowHostTarget's description (+187); 15,397 with the paste, drag and right or middle click refusal for the host and respond_to_dialog's read (+142); 15,255 with the whole input shown in allowHostTarget's question and TextTooLong over 300 characters (+150); 15,105 with send_keys' and press_keys' Win+R and Win+X sentence (+46); 15,059 with allowHostTarget's question to the user in the allowHostTarget descriptions (+108); 14,915 with file_dialog's replace prompt answered when it names the file in full and press_keys' ABNT keys told from the VK_OEM ones (the follow-up to the docs pass); 14,900 with press_keys' oem_comma, oem_period, oem_102, abnt_c1 and abnt_c2 (the docs pass's cross-file notes); 14,888 with the shorter pause sentence every input tool carries, and drag's and type_text's (input is paused, not only by the user), and mouse_click's windowHandle sentence (the review's second description pass); 14,948 with UserInterrupted on type_text and drag, file_dialog's extensionless overwrite and clamped ranges said so (the review's description pass); 14,838: 10 tools, with scroll's modifiers and press_keys' oem key names (issue #8; 14,758 before; 19,415 with the click trio before M6.1b)
         ["clipboard"] = 750, // 733 with HELMSMAN_ALLOW_USER_CLIPBOARD in get_clipboard's description; 732 with set_clipboard's pause wording (the review's second description pass); 734
         ["launch"] = 3_524, // 3,492 at 4.0.0, measured after the review fixes; 3,488 with the refused system tools and installer, shortcut and console files named in launch_application's arguments and the batch items' (the launch guard blocklist); 3,435 with the batch items named as launch_application's parameters except waitForWindow and waitTimeoutMs (the review's second description pass); 3,417 with the batch items' arguments and runAsAdmin, a single launch's ElevationNotConfirmed and a placement's unknown or missing member (the review's description pass); 3,371 after the review fixes; 3,335 with launch_application's UnsafeChromiumSwitch sentence (review F2); 3,292 without the placement's monitorIndex (3.0.0); 3,336 (2,890 before M6.7's placement monitor, 2,979 before M6.5's list_installed_apps and runAsAdmin)
         ["process"] = 2_343, // 2,307 after the review's description pass; 2,314 after the review fixes; 2,282 (1,921 before M6.6's list_processes parameters and fields)

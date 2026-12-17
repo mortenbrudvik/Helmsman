@@ -25,7 +25,7 @@ public static class ActionObservation
     public const string ObserveDescription =
         "'state' adds get_desktop_state's observation of the window acted on (else of the window in front) after the action, " +
         "as observed; 'screenshot' also a capture of it as image content; 'changes' only what the action changed, as changes " +
-        "(changed false: no element, name, state or value differs). " +
+        "(changed false: nothing in the window changed shortly after). " +
         "Default: 'none'.";
 
     /// <summary>

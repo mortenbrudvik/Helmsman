@@ -28,12 +28,13 @@ public partial class SkillFilesTests
     /// dropped repeats of the reference files to make room, 4 tokens below it; then 5,644 tokens (22,573 bytes) after the
     /// core taught the fast path in place of the find-then-act loop: read once, act by name with ElementNotFound's
     /// candidates, trust observe 'changes', one run_steps call for a known sequence, a screenshot only for what the element
-    /// tree lacks (+146). Where an agent finds a code's entry is
+    /// tree lacks (+146); then 5,664 tokens (22,653 bytes) after changed false was said for shortly after the act, a later
+    /// change or another window's not seen (+20). Where an agent finds a code's entry is
     /// <see cref="EveryErrorCodeTheSkillNames_HasAnEntryWhereTheCoreSendsAnAgent"/>'s to check, not this budget's. When a
     /// change adds to the core on purpose (a safety rule, a code that means stop), raise it in the same change by what the
     /// failure message measures; detail for one kind of task goes into its reference file instead.
     /// </summary>
-    private const int CoreTokenBudget = 5_644;
+    private const int CoreTokenBudget = 5_664;
 
     private const string ErrorsFile = "errors.md";
 
