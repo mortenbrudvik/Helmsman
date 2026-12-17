@@ -201,11 +201,11 @@ public class ToolPayloadBudgetTests
     /// <summary>
     /// The token budget of the tools/list a server started with HELMSMAN_TOOLSETS=lean serves: the small surface for agents
     /// that should finish desktop tasks fast, which re-read the tool list on every round. A ratchet like
-    /// <see cref="DefaultToolListTokenBudget"/>, at the measured size: 19,833 tokens (79,332 bytes, 16 tools; December
+    /// <see cref="DefaultToolListTokenBudget"/>, at the measured size: 19,372 tokens (77,486 bytes, 16 tools; December
     /// 2026). Keep the preset under about 20,000 tokens: a tool that would push it over must be worth more to every lean
     /// session than what it costs each round.
     /// </summary>
-    public const int LeanToolListTokenBudget = 19_833;
+    public const int LeanToolListTokenBudget = 19_372;
 
     /// <summary>
     /// The tools of the lean preset with the always-on server toolset, pinned: a tool joins or leaves it as a decision, with
@@ -214,9 +214,10 @@ public class ToolPayloadBudgetTests
     private static readonly string[] LeanTools =
     [
         "get_server_info", "get_control_status", "resume_input", "release_all_input",
+        "focus_window",
         "capture_window",
         "get_desktop_state", "find_ui_elements", "read_element_text", "wait_for_element",
-        "mouse_click", "type_text", "press_keys", "element_action", "file_dialog",
+        "mouse_click", "type_text", "press_keys", "element_action",
         "launch_application",
         "run_steps",
     ];

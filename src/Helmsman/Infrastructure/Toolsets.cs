@@ -320,19 +320,21 @@ public static class Toolsets
             new("set_windows_state_batch", "windows"),
         ],
         retired: [RemovedTools.Toolset, .. RemovedTools.Replacements.Keys],
-        // The observe-act loop and nothing else. get_desktop_state lists the windows (no find_windows), the input tools bring
-        // their window to the front (no focus_window), wait_for_element waits for the window first (no wait_for_window), and
-        // element_action and press_keys scroll (no scroll). capture_window is in because get_desktop_state's and observe's
-        // screenshots are served only beside it. Its tools and budget are pinned in ToolPayloadBudgetTests
+        // The observe-act loop and nothing else. get_desktop_state lists the windows (no find_windows), wait_for_element waits
+        // for the window first (no wait_for_window), element_action and press_keys scroll (no scroll), and element_action
+        // answers a dialog or fills a file dialog's fields (no respond_to_dialog or file_dialog). focus_window is in because
+        // mouse_click refuses a window that others cover (TargetOccluded), and capture_window because get_desktop_state's and
+        // observe's screenshots are served only beside it. Its tools and budget are pinned in ToolPayloadBudgetTests
         presets:
         [
             new(LeanPreset,
                 "The observe-act loop for agents that should finish desktop tasks fast: observe the desktop, find, read and " +
-                "wait for elements, act on them, click and type, a window capture, a launch and run_steps.",
+                "wait for elements, act on them, focus a window, click and type, a window capture, a launch and run_steps.",
                 [
+                    "focus_window",
                     "capture_window",
                     "get_desktop_state", "find_ui_elements", "read_element_text", "wait_for_element",
-                    "mouse_click", "type_text", "press_keys", "element_action", "file_dialog",
+                    "mouse_click", "type_text", "press_keys", "element_action",
                     "launch_application",
                     "run_steps",
                 ]),

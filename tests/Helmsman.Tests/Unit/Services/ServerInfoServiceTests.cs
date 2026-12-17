@@ -364,16 +364,16 @@ public sealed class ServerInfoServiceTests : IDisposable
     [Fact]
     public void Read_ReportsThePresetAndTheToolsItLeavesOut()
     {
-        // HELMSMAN_TOOLSETS=lean: the agent can tell why take_screenshot is missing although the capture toolset is on
+        // HELMSMAN_TOOLSETS=lean: the agent can tell why find_windows is missing although the windows toolset is on
         var selection = ToolsetSelection.FromEnvironment(
             name => name == ToolsetSelection.ToolsetsVariable ? Toolsets.LeanPreset : null, Toolsets.Server);
 
         var info = CreateSut(selection).Read(Connection, servedTools: 16);
 
         info.Toolsets.Presets.Should().Equal(Toolsets.LeanPreset);
-        info.Toolsets.LeftOutByPreset.Should().Contain("take_screenshot").And.Contain("send_keys")
+        info.Toolsets.LeftOutByPreset.Should().Contain("find_windows").And.Contain("take_screenshot")
             .And.NotContain("element_action").And.NotContain("get_server_info");
-        info.Toolsets.Enabled.Should().Contain(Toolsets.ServerToolset).And.Contain("input").And.NotContain("windows");
+        info.Toolsets.Enabled.Should().Contain(Toolsets.ServerToolset).And.Contain("windows").And.NotContain("monitors");
         info.Toolsets.ExcludedTools.Should().BeEmpty();
         info.Toolsets.Source.Should().Be(ToolsetSelection.ToolsetsVariable);
         CreateSut(ToolsetSelection.FromEnvironment(_ => null, Toolsets.Server)).Read(Connection, 66).Toolsets.Presets
