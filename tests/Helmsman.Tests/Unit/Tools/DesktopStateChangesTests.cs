@@ -285,6 +285,27 @@ public class DesktopStateChangesTests
     }
 
     [Fact]
+    public void Compare_LinesWhoseStatesWereNotRead_NeverTurnADifferenceIntoUnknown()
+    {
+        // Every line but the edit unread (a password field, a level too wide): the edit's value that changed is still a change
+        var unread = new ElementStamp(StatesRead: false);
+        var before = Stamped(Form, unread, new ElementStamp(ValueHash: 1), unread, unread) with
+        {
+            Focus = Focus("w1e5", "Edit", "Pin", null, password: true)
+        };
+        var after = Stamped(Form, unread, new ElementStamp(ValueHash: 2), unread, unread) with
+        {
+            Focus = Focus("w1e5", "Edit", "Pin", null, password: true)
+        };
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("w1e2 Edit 'Name' aid=name (value changed)", changes.Updated);
+        Assert.Null(changes.Warning);
+    }
+
+    [Fact]
     public void Compare_TitleAndForegroundChanged_AreReported()
     {
         var other = new DesktopWindow(0x4444, "Save As", "notepad", 4242);
