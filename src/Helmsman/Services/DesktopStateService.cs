@@ -292,7 +292,8 @@ public sealed class DesktopStateService : IDesktopStateService
             PopupsExcluded: popupsExcluded > 0 ? popupsExcluded : null)
         {
             // The whole title is in hand here only: a hash of it, never serialized, lets observe 'changes' see a change past the cut
-            TitleHash = title != target.Title ? StringComparer.Ordinal.GetHashCode(target.Title!) : null
+            TitleHash = title != target.Title ? StringComparer.Ordinal.GetHashCode(target.Title!) : null,
+            PopupsCut = popupResult is { Success: true, Truncated: true } || walk?.PopupsCut == true
         };
         return new DesktopStateSnapshot(state, image);
     }
@@ -418,9 +419,9 @@ public sealed class DesktopStateService : IDesktopStateService
         nint window, string? title, DesktopStateRequest request, TimeSpan budget, TimeSpan stopGrace, CancellationToken stop)
     {
         var scope = request.Scope ?? (_popups.IsInForeground(window) ? ElementSearchScope.WindowAndPopups : ElementSearchScope.Window);
-        var (readable, excluded) = scope == ElementSearchScope.WindowAndPopups && _popups.GetPopupList(window) is { } list
-            ? list.ForReading()
-            : ([], 0);
+        var list = scope == ElementSearchScope.WindowAndPopups ? _popups.GetPopupList(window) : null;
+        var (readable, excluded) = list?.ForReading() ?? ([], 0);
+        var popupsCut = list?.Truncated == true;
         var popups = readable.Where(p => p.Kind != PopupKind.Tooltip).ToList();
 
         var warmupBudget = AccessibilityWarmup.BudgetFor(budget);
@@ -457,32 +458,40 @@ public sealed class DesktopStateService : IDesktopStateService
                 continue;
             }
 
-            if (!read.Success || read.Elements is not { Count: > 0 } elements)
+            if (!read.Success)
             {
                 // A popup that closed meanwhile, or does not answer: the window and the other popups are still read
-                truncated |= !read.Success;
-                reason ??= read.Success ? null : UIElementTruncationReason.ElementsSkipped;
+                truncated = true;
+                reason ??= UIElementTruncationReason.ElementsSkipped;
+                continue;
+            }
+
+            // A walk that listed nothing may still have stopped at the depth limit or at its own limit, past which the popup's
+            // controls may lie
+            cut |= read.CutAtDepth;
+            if (read.Truncated)
+            {
+                truncated = true;
+                reason ??= read.TruncationReason;
+            }
+
+            if (read.Elements is not { Count: > 0 } elements)
+            {
                 continue;
             }
 
             Append(text, $"# popup {(long)popup.Handle} {popup.Kind}{(string.IsNullOrEmpty(popup.Title) ? "" : $" {Quote(popup.Title)}")}");
             Append(text, UIElementTextFormat.ToText(elements));
             AddStamps(stamps, elements);
-            cut |= read.CutAtDepth;
             count += read.TotalElementCount;
             popupBudget -= read.TotalElementCount;
-            if (read.Truncated)
-            {
-                truncated = true;
-                reason ??= read.TruncationReason;
-            }
         }
 
         var remaining = request.MaxElements - count;
         if (remaining <= 0)
         {
             return new ElementsWalk(Stamped(Elements(text, count, true, UIElementTruncationReason.MaxElements, scope, null), stamps, cut),
-                null, excluded);
+                null, excluded) { PopupsCut = popupsCut };
         }
 
         // Asked to stop during the popups: a window walk started now would only spend the time left before the deadline on
@@ -490,7 +499,7 @@ public sealed class DesktopStateService : IDesktopStateService
         if (stop.IsCancellationRequested)
         {
             return new ElementsWalk(Stamped(Elements(text, count, true, UIElementTruncationReason.Timeout, scope, null), stamps, cut),
-                null, excluded);
+                null, excluded) { PopupsCut = popupsCut };
         }
 
         var result = await _elements.GetUIElementsAsync(window, MaxDepth, Filter(request, remaining, warmupBudget, stopGrace), null, stop)
@@ -503,7 +512,7 @@ public sealed class DesktopStateService : IDesktopStateService
                 count > 0
                     ? Stamped(Elements(text, count, true, reason ?? UIElementTruncationReason.ElementsSkipped, scope, null), stamps, cut)
                     : null,
-                error, excluded);
+                error, excluded) { PopupsCut = popupsCut };
         }
 
         if (result.Elements is { Count: > 0 } windowElements)
@@ -532,7 +541,7 @@ public sealed class DesktopStateService : IDesktopStateService
             {
                 Warnings = result.Warnings
             },
-            null, excluded, result.Elements);
+            null, excluded, result.Elements) { PopupsCut = popupsCut };
     }
 
     /// <summary>Adds the stamps of <paramref name="elements"/>' lines, in the order <see cref="UIElementTextFormat.ToText"/> writes them.</summary>
@@ -790,5 +799,9 @@ public sealed class DesktopStateService : IDesktopStateService
     /// <param name="WindowElements">The window's own elements, as its lines list them: what the screenshot's marks are drawn
     /// from (roadmap M3.F32). Null when the window's walk returned none.</param>
     private sealed record ElementsWalk(
-        DesktopElements? Elements, DesktopStateError? Error, int PopupsExcluded = 0, IReadOnlyList<UIElementInfo>? WindowElements = null);
+        DesktopElements? Elements, DesktopStateError? Error, int PopupsExcluded = 0, IReadOnlyList<UIElementInfo>? WindowElements = null)
+    {
+        /// <summary>True when more popups were open than the list the walk read them from returns.</summary>
+        public bool PopupsCut { get; init; }
+    }
 }

@@ -276,6 +276,13 @@ public sealed record DesktopState(
     /// </summary>
     [JsonIgnore]
     public int? TitleHash { get; init; }
+
+    /// <summary>
+    /// True when more popups were open than the read lists (the popups section, or the popups whose elements were read), so
+    /// observe 'changes' cannot see a change to the others. Never serialized.
+    /// </summary>
+    [JsonIgnore]
+    public bool PopupsCut { get; init; }
 }
 
 /// <summary>get_desktop_state's observation and, when a capture was asked for and made, its image.</summary>
@@ -300,7 +307,8 @@ public sealed record DesktopStateSnapshot(DesktopState State, EncodedImage? Imag
 /// <param name="Foreground">The window in front, when another window than before is in front.</param>
 /// <param name="PopupsOpened">The popups that opened, one line each: handle, kind and title.</param>
 /// <param name="PopupsClosed">The handles of the popups that closed.</param>
-/// <param name="Focus">The element that has keyboard focus now, as an element line, when the focus moved.</param>
+/// <param name="Focus">The element that has keyboard focus now, as an element line, when the focus moved or the focused
+/// element's name changed.</param>
 /// <param name="FocusValueChanged">True when the focus stayed on its element and that element's value changed (the value is
 /// not returned; never compared for a password field).</param>
 /// <param name="Added">The element lines that are new, with their refs and bounds, at most 30; a popup's or the window's lines
@@ -342,4 +350,11 @@ public sealed record ObservedChanges(
     int? TextsAddedOrRemoved = null,
     bool? Truncated = null,
     IReadOnlyList<DesktopStateError>? Errors = null,
-    string? Warning = null);
+    string? Warning = null)
+{
+    /// <summary>
+    /// The popups still open whose title changed, one line each as <see cref="PopupsOpened"/>'s, followed by the title
+    /// before: <c>(was 'Copying - 10%')</c>.
+    /// </summary>
+    public string? PopupsRetitled { get; init; }
+}

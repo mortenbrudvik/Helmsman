@@ -214,6 +214,69 @@ public class DesktopStateServiceTests
     }
 
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AComparisonRead_KeepsTheCutOfAPopupWalkThatListedNoElement(bool cutAtDepth, bool truncated)
+    {
+        // Arrange - a dialog whose first ten levels are panes and groups that are not listed
+        const nint dialog = 0x2B0C;
+        _popups.Setup(p => p.IsInForeground(Notepad)).Returns(true);
+        _popups.Setup(p => p.GetPopupList(Notepad)).Returns(new PopupList(
+            [new PopupWindow(dialog, PopupKind.Dialog, "Save As", "#32770", 4242, Notepad, PopupRelation.Owned, null, false)], false));
+        _elements.Setup(e => e.GetUIElementsAsync(It.IsAny<nint>(), It.IsAny<int>(), It.IsAny<UIElementFilter?>(),
+                It.IsAny<IProgress<OperationProgress>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((nint handle, int _, UIElementFilter? _, IProgress<OperationProgress>? _, CancellationToken _) =>
+                handle == dialog
+                    ? new UIElementResult(true, handle, "Save As", [], 0, 10, 5, Truncated: truncated,
+                        TruncationReason: truncated ? UIElementTruncationReason.Timeout : null) { CutAtDepth = cutAtDepth }
+                    : Walk(handle, Element("w1e1", "Button", "Save") with { Stamp = new ElementStamp() }));
+        var include = new HashSet<DesktopStateSection> { DesktopStateSection.Elements };
+
+        // Act
+        var (state, _) = await CreateSut().GetStateAsync(Request(window: Notepad, include: include) with { ForComparison = true },
+            CancellationToken.None);
+
+        // Assert
+        state.Elements!.DepthLimit.Should().Be(cutAtDepth ? 10 : null);
+        state.Elements.Truncated.Should().Be(truncated);
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    public async Task AReadOfMorePopupsThanItLists_SaysSo(bool sectionCut, bool walkCut, bool cut)
+    {
+        _popups.Setup(p => p.IsInForeground(Notepad)).Returns(true);
+        _popups.Setup(p => p.GetPopupList(Notepad)).Returns(new PopupList([], walkCut));
+        _popups.Setup(p => p.GetActivePopupsAsync(
+                It.IsAny<nint>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>(), It.IsAny<TimeSpan?>()))
+            .ReturnsAsync((nint window, TimeSpan _, CancellationToken _, TimeSpan? _) =>
+                new ActivePopupsResult(true, window, "notes.txt - Notepad", true, [], 2, Truncated: sectionCut));
+
+        var (state, _) = await CreateSut().GetStateAsync(Request(window: Notepad) with { ForComparison = true }, CancellationToken.None);
+
+        state.PopupsCut.Should().Be(cut);
+        JsonSerializer.Serialize(state, ToolJson.SerializerOptions).Should().NotContain("opupsCut");
+    }
+
+    [Fact]
+    public async Task AnAutomationIdWithoutQuotes_IsShownWhole_SoItsStampNeedsNoHashPastTheNameCut()
+    {
+        // The line cuts an automation id only when it needs quotes; one longer than the name cut is written whole
+        var id = "editor-" + new string('i', 300);
+        _elements.Setup(e => e.GetUIElementsAsync(It.IsAny<nint>(), It.IsAny<int>(), It.IsAny<UIElementFilter?>(),
+                It.IsAny<IProgress<OperationProgress>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((nint handle, int _, UIElementFilter? _, IProgress<OperationProgress>? _, CancellationToken _) =>
+                Walk(handle, Element("w1e1", "Edit", "Text") with { AutomationId = id }));
+        var include = new HashSet<DesktopStateSection> { DesktopStateSection.Elements };
+
+        var (state, _) = await CreateSut().GetStateAsync(Request(window: Notepad, include: include), CancellationToken.None);
+
+        state.Elements!.Text.Should().Contain($" aid={id} ");
+    }
+
+    [Theory]
     [InlineData(false, false, null)]
     [InlineData(true, false, 10)]
     [InlineData(false, true, 10)]

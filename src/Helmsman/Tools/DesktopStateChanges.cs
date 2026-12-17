@@ -69,10 +69,22 @@ public static partial class DesktopStateChanges
         var beforePopups = before.Popups ?? [];
         var afterPopups = after.Popups ?? [];
 
-        // A popups read that failed tells nothing about the popups: none is reported opened or closed against it
+        // A popups read that failed tells nothing about the popups: none is reported opened or closed against it. A read that
+        // lists fewer popups than are open does not show the others: none is reported opened against it before, or closed after
         var popupsUnread = PopupsUnread(before) || PopupsUnread(after);
-        var opened = popupsUnread ? [] : afterPopups.Where(p => beforePopups.All(b => b.Handle != p.Handle)).Select(PopupLine).ToList();
-        var closed = popupsUnread ? [] : beforePopups.Where(b => afterPopups.All(p => p.Handle != b.Handle)).Select(b => b.Handle).ToList();
+        var opened = popupsUnread || before.PopupsCut
+            ? []
+            : afterPopups.Where(p => beforePopups.All(b => b.Handle != p.Handle)).Select(PopupLine).ToList();
+        var closed = popupsUnread || after.PopupsCut
+            ? []
+            : beforePopups.Where(b => afterPopups.All(p => p.Handle != b.Handle)).Select(b => b.Handle).ToList();
+
+        // A popup still open whose title changed, such as a progress dialog; a title cut at its cap carries a hash of the whole
+        var retitled = afterPopups
+            .Select(p => (Now: p, Was: beforePopups.FirstOrDefault(b => b.Handle == p.Handle)))
+            .Where(p => p.Was != null && (p.Was.Title != p.Now.Title || p.Was.TitleHash != p.Now.TitleHash))
+            .Select(p => $"{PopupLine(p.Now)} (was {UIElementTextFormat.Quote(p.Was!.Title ?? string.Empty)})")
+            .ToList();
 
         // What the reads cannot show: a password's value and the text of a terminal or a document are never read, and a value
         // read in one of them only is no change. The focus is read across the desktop: in another window than this one or its
@@ -147,7 +159,10 @@ public static partial class DesktopStateChanges
             Focus: focus,
             FocusValueChanged: valueChanged,
             Truncated: truncated,
-            Errors: errors);
+            Errors: errors)
+        {
+            PopupsRetitled = retitled.Count > 0 ? string.Join('\n', retitled) : null
+        };
 
         if (after.WindowHandle != before.WindowHandle)
         {
@@ -165,7 +180,7 @@ public static partial class DesktopStateChanges
             };
         }
 
-        var (added, removed, updated, moved) = Diff(beforeLines, afterLines);
+        var (added, removed, updated, moved, ambiguous) = Diff(beforeLines, afterLines);
 
         // A line missing from a truncated read may lie past its cap: it is not reported gone (or new) for that
         if (after.Elements?.Truncated == true)
@@ -203,8 +218,9 @@ public static partial class DesktopStateChanges
             TextsAddedOrRemoved = textCount > 0 ? textCount : null
         };
 
-        var changed = foreground != null || opened.Count > 0 || closed.Count > 0 || focus != null || valueChanged == true ||
-                      titleWas != null || added.Count > 0 || removed.Count > 0 || updated.Count > 0 || textCount > 0;
+        var changed = foreground != null || opened.Count > 0 || closed.Count > 0 || retitled.Count > 0 || focus != null ||
+                      valueChanged == true || titleWas != null || added.Count > 0 || removed.Count > 0 || updated.Count > 0 ||
+                      textCount > 0;
 
         if (changed)
         {
@@ -212,11 +228,12 @@ public static partial class DesktopStateChanges
         }
 
         // A truncated read in which nothing differs may still hide a change past its cap, a read cut at the depth limit one
-        // below it, a window without elements or popups not read any change at all, an element acted on that no line holds a
-        // change to it, a focused element with a toggle, selection, expand state or range value that no line holds a change
-        // to that state (its value and text have their own rules; a window or pane focused has none to miss), a line whose
-        // states one of the reads did not hold a toggle or a value that changed, a text pane with no lines inside it a change
-        // to its text, and a password field acted on a new value: unknown, not unchanged
+        // below it, a window without elements or popups not read any change at all, a popup list cut a change to the popups
+        // past it, an element acted on that no line holds a change to it, a focused element with a toggle, selection, expand
+        // state or range value that no line holds a change to that state (its value and text have their own rules; a window
+        // or pane focused has none to miss), a line whose states one of the reads did not hold a toggle or a value that
+        // changed, lines without a ref that look the same and differ in states which of them changed, a text pane with no
+        // lines inside it a change to its text, and a password field acted on a new value: unknown, not unchanged
         var lines = beforeLines.Concat(afterLines).ToList();
         bool Unlisted(DesktopFocus? at) =>
             at is { HasStates: true } f && InWindow(f) && (f.Ref is not { } focusRef || lines.All(l => l.Ref != focusRef));
@@ -224,10 +241,12 @@ public static partial class DesktopStateChanges
             : (before.Elements?.DepthLimit ?? after.Elements?.DepthLimit) is { } depth ? DepthUnseen(depth)
             : lines.Count == 0 ? EmptyUnseen
             : popupsUnread ? PopupsUnseen
+            : before.PopupsCut || after.PopupsCut ? PopupsCutUnseen
             : actedOn != null && lines.All(l => l.Ref != actedOn) ? ActedOnUnseen
             : actedOn != null && lines.Any(l => l.Ref == actedOn && l.Stamp is { IsPassword: true }) ? PasswordUnseen
             : Unlisted(before.Focus) || Unlisted(after.Focus) ? FocusOutsideUnseen
             : lines.Any(l => l.Stamp is not { StatesRead: true }) ? StatesUnseen
+            : ambiguous ? AlikeUnseen
             : TextUnreadIn(beforeLines) || TextUnreadIn(afterLines) ? TextUnseen
             : null;
         return unseen != null ? changes with { Changed = null, Warning = unseen } : changes;
@@ -245,6 +264,15 @@ public static partial class DesktopStateChanges
     /// <summary>Why nothing differing does not mean that nothing changed: a popups read failed.</summary>
     private const string PopupsUnseen =
         "changed is null: nothing differs, but the popups could not be read, so a popup opened or closed cannot be seen.";
+
+    /// <summary>Why nothing differing does not mean that nothing changed: a read lists fewer popups than are open.</summary>
+    private const string PopupsCutUnseen =
+        "changed is null: nothing differs, but more popups are open than the read lists, so a change to the others cannot be seen.";
+
+    /// <summary>Why nothing differing does not mean that nothing changed: alike lines without a ref differ in states.</summary>
+    private const string AlikeUnseen =
+        "changed is null: nothing differs, but two or more elements without a ref look the same and their states differ, so " +
+        "which of them changed cannot be told.";
 
     /// <summary>Why nothing differing does not mean that nothing changed: the element acted on is in neither read.</summary>
     private const string ActedOnUnseen =
@@ -350,8 +378,12 @@ public static partial class DesktopStateChanges
     private const string TruncatedUnseen =
         "changed is null: nothing differs, but a read stopped at its limit, so a change past it cannot be seen.";
 
-    /// <summary>The lines new, gone and changed, and how many only moved.</summary>
-    private static (List<Line> Added, List<Line> Removed, List<Line> Updated, int Moved) Diff(List<Line> before, List<Line> after)
+    /// <summary>
+    /// The lines new, gone and changed, and how many only moved. Ambiguous is true when two or more lines without a ref look
+    /// the same in a read and their states differ, so which of them changed cannot be told.
+    /// </summary>
+    private static (List<Line> Added, List<Line> Removed, List<Line> Updated, int Moved, bool Ambiguous) Diff(
+        List<Line> before, List<Line> after)
     {
         var byRef = new Dictionary<string, Line>(StringComparer.Ordinal);
         var unnamed = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -400,7 +432,33 @@ public static partial class DesktopStateChanges
         }
 
         var removed = before.Where(l => l.Ref is { } elementRef ? !seen.Contains(elementRef) : TakeUnnamed(unnamed, l.Identity)).ToList();
-        return (added, removed, updated, moved);
+
+        // Lines without a ref are matched by what they show: one line on each side is the same element, and its states are
+        // compared; two or more that look the same cannot be paired, so states that differ among them are not guessed at
+        var ambiguous = false;
+        var afterUnnamed = after.Where(l => l.Ref == null).ToLookup(l => l.Identity, StringComparer.Ordinal);
+        foreach (var group in before.Where(l => l.Ref == null).GroupBy(l => l.Identity, StringComparer.Ordinal))
+        {
+            var now = afterUnnamed[group.Key].ToList();
+            if (now.Count == 0)
+            {
+                continue;
+            }
+
+            if (group.Count() == 1 && now.Count == 1)
+            {
+                if (What(group.First(), now[0]) is { } what)
+                {
+                    updated.Add(now[0] with { Text = $"{SplitFlags(now[0].Identity).Core} ({what})" });
+                }
+            }
+            else
+            {
+                ambiguous |= group.Concat(now).Any(l => What(group.First(), l) != null);
+            }
+        }
+
+        return (added, removed, updated, moved, ambiguous);
     }
 
     /// <summary>True, once for each line without a ref that the read after did not match.</summary>
@@ -604,7 +662,7 @@ public static partial class DesktopStateChanges
 
     private static bool SameElement(DesktopFocus was, DesktopFocus now) =>
         was.Ref != null && now.Ref != null
-            ? was.Ref == now.Ref
+            ? was.Ref == now.Ref && was.Name == now.Name
             : was.ControlType == now.ControlType && was.Name == now.Name && was.AutomationId == now.AutomationId &&
               was.WindowHandle == now.WindowHandle;
 

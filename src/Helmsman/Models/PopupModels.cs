@@ -146,7 +146,15 @@ public sealed record ActivePopup(
     long? OwnerHandle,
     BoundsDto? Bounds,
     string? ControlType = null,
-    bool? IsBlocking = null);
+    bool? IsBlocking = null)
+{
+    /// <summary>
+    /// A hash of the popup's whole title when <see cref="Title"/> cuts it (it is longer than 200 characters), so observe
+    /// 'changes' can see a change past the cut; null otherwise. Never serialized.
+    /// </summary>
+    [JsonIgnore]
+    public int? TitleHash { get; init; }
+}
 
 /// <summary>Result of get_active_popups (roadmap M3.5).</summary>
 /// <param name="WindowHandle">The app window whose popups were listed: the window given, or the window in front (the window

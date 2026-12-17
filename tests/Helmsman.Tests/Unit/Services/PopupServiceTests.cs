@@ -503,6 +503,20 @@ public class PopupServiceTests
         var popup = result.Popups!.Should().ContainSingle().Subject;
         popup.Handle.Should().Be((long)dialog);
         popup.Title.Should().HaveLength(Helmsman.Infrastructure.AppText.MaxLength).And.StartWith("Save As ss").And.EndWith("…");
+        popup.TitleHash.Should().Be(StringComparer.Ordinal.GetHashCode("Save As " + new string('s', 5000)));
+        System.Text.Json.JsonSerializer.Serialize(popup, Helmsman.Infrastructure.ToolJson.SerializerOptions)
+            .Should().NotContain("itleHash");
+    }
+
+    [Fact]
+    public async Task GetActivePopups_AShortTitle_HasNoHash()
+    {
+        var main = AddMain("Editor");
+        AddPopup("Save As", "#32770", style: WsCaption, owner: main);
+
+        var result = await CreateSut().GetActivePopupsAsync(main, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        result.Popups!.Should().ContainSingle().Which.TitleHash.Should().BeNull();
     }
 
     [Fact]

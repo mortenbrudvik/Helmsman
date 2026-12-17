@@ -476,7 +476,11 @@ public sealed class PopupService : IPopupService
             ProcessName: ProcessName((uint)p.ProcessId, names),
             OwnerHandle: p.OwnerHandle == nint.Zero ? null : (long)p.OwnerHandle,
             Bounds: p.Bounds,
-            IsBlocking: p.IsBlocking ? true : null)).ToArray();
+            IsBlocking: p.IsBlocking ? true : null)
+        {
+            // The whole title is in hand here only: a hash of it, never serialized, lets observe 'changes' see a change past the cut
+            TitleHash = AppText.Cut(p.Title) != p.Title ? StringComparer.Ordinal.GetHashCode(p.Title!) : null
+        }).ToArray();
 
         if (popups.Count > 0 && _tree != null && _worker != null)
         {

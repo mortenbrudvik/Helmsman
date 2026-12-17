@@ -1108,6 +1108,106 @@ public class DesktopStateChangesTests
     }
 
     [Fact]
+    public void Compare_APopupWhoseTitleChanged_IsRetitled()
+    {
+        var copying = new ActivePopup(null, 0x2B0C, PopupKind.Dialog, "Copying - 10%", "#32770", 4242, "notepad", Window, null);
+        var before = Read(Form) with { Popups = [copying] };
+        var after = Read(Form) with { Popups = [copying with { Title = "Copying - 50%" }] };
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+        var same = DesktopStateChanges.Compare(before, before, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("11020 Dialog 'Copying - 50%' (was 'Copying - 10%')", changes.PopupsRetitled);
+        Assert.Null(changes.PopupsOpened);
+        Assert.Null(changes.PopupsClosed);
+        Assert.False(same.Changed);
+        Assert.Null(same.PopupsRetitled);
+    }
+
+    [Fact]
+    public void Compare_APopupWhoseTitleChangedOnlyPastItsCut_IsRetitled()
+    {
+        var title = new string('c', 199) + "…";
+        var popup = new ActivePopup(null, 0x2B0C, PopupKind.Dialog, title, "#32770", 4242, "notepad", Window, null);
+
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Popups = [popup with { TitleHash = 1 }] },
+            Read(Form) with { Popups = [popup with { TitleHash = 2 }] }, beforeWindowGone: false);
+
+        // The line shows a title as an element line shows a name: both times cut the same way
+        var shown = $"'{new string('c', 100)}…'";
+        Assert.True(changes.Changed);
+        Assert.Equal($"11020 Dialog {shown} (was {shown})", changes.PopupsRetitled);
+    }
+
+    [Fact]
+    public void Compare_ALineWithoutARefWhoseStateChanged_IsUpdated()
+    {
+        // The runtime id could not be read: the line is matched by its text, and its stamp still compared
+        const string text = "w1e1 Window 'Form' @0,0 800x600\n  CheckBox 'Remember me' @10,70 80x20";
+
+        var changes = DesktopStateChanges.Compare(Stamped(text, new ElementStamp(), new ElementStamp(ToggleState: 0)),
+            Stamped(text, new ElementStamp(), new ElementStamp(ToggleState: 1)), beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("CheckBox 'Remember me' (now on)", changes.Updated);
+    }
+
+    [Fact]
+    public void Compare_LinesWithoutARefThatLookTheSame_WithStatesThatDiffer_CannotBePaired_IsUnknown()
+    {
+        const string text = "w1e1 Window 'Form' @0,0 800x600\n  CheckBox 'On' @10,70 80x20\n  CheckBox 'On' @10,90 80x20";
+
+        var changes = DesktopStateChanges.Compare(
+            Stamped(text, new ElementStamp(), new ElementStamp(ToggleState: 0), new ElementStamp(ToggleState: 1)),
+            Stamped(text, new ElementStamp(), new ElementStamp(ToggleState: 1), new ElementStamp(ToggleState: 1)),
+            beforeWindowGone: false);
+        var alike = DesktopStateChanges.Compare(
+            Stamped(text, new ElementStamp(), new ElementStamp(ToggleState: 1), new ElementStamp(ToggleState: 1)),
+            Stamped(text, new ElementStamp(), new ElementStamp(ToggleState: 1), new ElementStamp(ToggleState: 1)),
+            beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.Null(changes.Updated);
+        Assert.Equal("changed is null: nothing differs, but two or more elements without a ref look the same and their states " +
+                     "differ, so which of them changed cannot be told.", changes.Warning);
+        Assert.False(alike.Changed);
+    }
+
+    [Fact]
+    public void Compare_TheFocusedElementWhoseNameChanged_IsAChangedFocus()
+    {
+        var was = Focus("w2e9", "Pane", "Page 1", null);
+
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = was },
+            Read(Form) with { Focus = was with { Name = "Page 2" } }, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("w2e9 Pane 'Page 2'", changes.Focus);
+    }
+
+    [Fact]
+    public void Compare_APopupListThatWasCut_NothingDiffers_IsUnknown_AndAPopupPastTheCutIsNotOpenedOrClosed()
+    {
+        var shown = new ActivePopup(null, 0x2B0C, PopupKind.Menu, "Context", "#32768", 4242, "notepad", Window, null);
+        var other = shown with { Handle = 0x2B0D };
+        var cut = Read(Form) with { Popups = [shown], PopupsCut = true };
+        var whole = Read(Form) with { Popups = [shown, other] };
+
+        var thenCut = DesktopStateChanges.Compare(whole, cut, beforeWindowGone: false);
+        var cutFirst = DesktopStateChanges.Compare(cut, whole, beforeWindowGone: false);
+
+        foreach (var changes in new[] { thenCut, cutFirst })
+        {
+            Assert.Null(changes.Changed);
+            Assert.Null(changes.PopupsOpened);
+            Assert.Null(changes.PopupsClosed);
+            Assert.Equal("changed is null: nothing differs, but more popups are open than the read lists, so a change to the " +
+                         "others cannot be seen.", changes.Warning);
+        }
+    }
+
+    [Fact]
     public void Compare_APopupsReadThatFailed_NothingDiffers_IsUnknownNotNoPopups()
     {
         var popup = new ActivePopup(null, 0x2B0C, PopupKind.Menu, "Context", "#32768", 4242, "notepad", Window, null);
