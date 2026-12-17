@@ -263,6 +263,33 @@ public sealed class FakeUiaTree : IUiaTree
         return fake.Children.Select(ReadCached).ToList();
     }
 
+    /// <summary>
+    /// <see cref="GetChildElements(IUiaNode, CancellationToken)"/>, and with <paramref name="withStamps"/> each child's
+    /// <see cref="FakeUiaNode.Stamp"/> (an empty stamp when none is set) with the hash of its value unless it is a password
+    /// field, as the UIA3 engine reads them. Each stamped fetch is counted in <see cref="StampedFetches"/>.
+    /// </summary>
+    public IReadOnlyList<UiaElement> GetChildElements(IUiaNode node, bool withStamps, CancellationToken cancellationToken)
+    {
+        var children = GetChildElements(node, cancellationToken);
+        if (!withStamps)
+        {
+            return children;
+        }
+
+        StampedFetches++;
+        var fakes = Fake(node).Children;
+        return children.Select((child, i) => child with
+        {
+            Stamp = (fakes[i].Stamp ?? new ElementStamp()) with
+            {
+                ValueHash = fakes[i].IsPassword || fakes[i].Value == null ? null : StringComparer.Ordinal.GetHashCode(fakes[i].Value!)
+            }
+        }).ToList();
+    }
+
+    /// <summary>How many child fetches asked for the comparison stamps.</summary>
+    public int StampedFetches { get; private set; }
+
     public IReadOnlyList<UiaElement> FindAll(IUiaNode root, UiaScope scope, UiaCondition condition, CancellationToken cancellationToken)
     {
         var fake = Fake(root);
@@ -614,6 +641,9 @@ public sealed class FakeUiaNode : IUiaNode
     public nint NativeWindowHandle { get; init; }
     public bool IsPassword { get; init; }
     public string? Value { get; set; }
+
+    /// <summary>The comparison stamp a stamped child fetch reports for this node (its value hash is set from <see cref="Value"/>).</summary>
+    public ElementStamp? Stamp { get; set; }
 
     /// <summary>Thrown by <see cref="FakeUiaTree.ReadValue"/> for this node, as a value read of an element that vanished.</summary>
     public Exception? ValueException { get; set; }

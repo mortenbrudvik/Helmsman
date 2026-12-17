@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Helmsman.Models;
 
 namespace Helmsman.Tools;
@@ -15,6 +16,12 @@ public static class ElementCandidates
 {
     /// <summary>The most candidates listed.</summary>
     public const int MaxCandidates = 8;
+
+    /// <summary>The shortest name that counts as held by the name asked for ("B" is not near "Bold").</summary>
+    private const int MinHeldLength = 3;
+
+    /// <summary>The shortest word of the name asked for that the search by words looks for.</summary>
+    private const int MinWordLength = 3;
 
     /// <summary>The patterns that make an element something an action can be taken on.</summary>
     private static readonly HashSet<string> ActionPatterns = new(StringComparer.Ordinal)
@@ -34,6 +41,7 @@ public static class ElementCandidates
         var target = string.IsNullOrWhiteSpace(wanted) ? null : wanted.Trim();
         return elements
             .Where(e => e.Ref != null && e.IsEnabled && !e.IsOffscreen && e.Patterns.Any(ActionPatterns.Contains))
+            .DistinctBy(e => e.Ref, StringComparer.Ordinal)
             .Select(e => (Element: e, Label: !string.IsNullOrWhiteSpace(e.Name) ? e.Name! : e.AutomationId ?? string.Empty))
             .Select(c => (c.Element, c.Label, Tier: Tier(c.Label, target), Score: target == null ? 0 : Similarity(c.Label, target),
                 OtherType: controlTypes is { Count: > 0 } && !controlTypes.Contains(c.Element.ControlType, StringComparer.OrdinalIgnoreCase)))
@@ -59,8 +67,35 @@ public static class ElementCandidates
             return 0;
         }
 
-        return label.Contains(target, StringComparison.OrdinalIgnoreCase) || target.Contains(label, StringComparison.OrdinalIgnoreCase) ? 1 : 2;
+        return label.Contains(target, StringComparison.OrdinalIgnoreCase) ||
+               (label.Length >= MinHeldLength && target.Contains(label, StringComparison.OrdinalIgnoreCase))
+            ? 1
+            : 2;
     }
+
+    /// <summary>
+    /// A name pattern (regex, ignoring case) that matches a name with a word starting as one of <paramref name="name"/>'s words
+    /// of three characters or more, such as <c>\b(?:Save|draft)</c>; the whole name when it has no such word; null when empty.
+    /// </summary>
+    public static string? WordsPattern(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return null;
+        }
+
+        var words = name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(w => w.Trim(Punctuation)).Where(w => w.Length >= MinWordLength).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(Regex.Escape).ToList();
+        return words.Count switch
+        {
+            0 => Regex.Escape(name.Trim()),
+            1 => $@"\b{words[0]}",
+            _ => $@"\b(?:{string.Join('|', words)})"
+        };
+    }
+
+    private static readonly char[] Punctuation = ['.', ',', ':', ';', '!', '?', '(', ')', '[', ']', '\'', '"', '&', '-', '_', '/'];
 
     /// <summary>How alike two names are, 0 to 1: the larger of the share of words they have in common and one less the edit distance per character.</summary>
     public static double Similarity(string a, string b)

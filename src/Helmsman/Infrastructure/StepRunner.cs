@@ -454,11 +454,34 @@ public sealed partial class StepRunner
         }
 
         var elapsed = _time.GetElapsedTime(started);
-        var reserve = afterRun == null ? default : await afterRun(cancellationToken).ConfigureAwait(false);
+        var (reserve, afterWarning) = await AfterRunAsync(afterRun, cancellationToken).ConfigureAwait(false);
         var outcome = Outcome(steps, ran, stop, stopCode, stopError, elapsed, reserve);
-        return takeoverWarning != null
-            ? outcome with { Result = outcome.Result with { Warning = takeoverWarning } }
+        var warning = string.Join(' ', new[] { takeoverWarning, afterWarning }.Where(w => w != null));
+        return warning.Length > 0
+            ? outcome with { Result = outcome.Result with { Warning = warning } }
             : outcome;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="afterRun"/>, the read after the run. One that fails or times out leaves no room reserved and becomes
+    /// a warning, so the run's result is never lost to it; only the caller's cancellation is thrown.
+    /// </summary>
+    private static async Task<(StepRunReserve Reserve, string? Warning)> AfterRunAsync(
+        Func<CancellationToken, Task<StepRunReserve>>? afterRun, CancellationToken cancellationToken)
+    {
+        if (afterRun == null)
+        {
+            return (default, null);
+        }
+
+        try
+        {
+            return (await afterRun(cancellationToken).ConfigureAwait(false), null);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return (default, $"The observation after the run failed ({e.GetType().Name}).");
+        }
     }
 
     /// <summary>The code of a run that ran out of time: the one the UI Automation and browser reads use for theirs.</summary>

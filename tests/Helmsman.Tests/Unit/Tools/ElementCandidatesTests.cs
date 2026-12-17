@@ -33,6 +33,31 @@ public class ElementCandidatesTests
     }
 
     [Fact]
+    public void Rank_DoesNotPutAVeryShortNameThatTheNameHolds_First()
+    {
+        var lines = ElementCandidates.Rank([Element("w1e1", "B"), Element("w1e2", "Bolder"), Element("w1e3", "Bol")], "Bold", null);
+
+        lines.Should().Equal("w1e3 Button 'Bol'", "w1e2 Button 'Bolder'");
+    }
+
+    [Theory]
+    [InlineData("Save", @"\bSave")]
+    [InlineData("Save as draft", @"\b(?:Save|draft)")]
+    [InlineData("OK", "OK")]
+    [InlineData("C++ (x)", @"\bC\+\+")]
+    [InlineData("  ", null)]
+    public void WordsPattern_LooksForTheNamesWordsOfThreeCharactersOrMore(string name, string? pattern)
+    {
+        ElementCandidates.WordsPattern(name).Should().Be(pattern);
+    }
+
+    [Fact]
+    public void Rank_ListsAnElementReadTwiceOnce()
+    {
+        ElementCandidates.Rank([Element("w1e1", "Save"), Element("w1e1", "Save")], "Save", null).Should().Equal("w1e1 Button 'Save'");
+    }
+
+    [Fact]
     public void Rank_PrefersTheControlTypeAskedFor_WithinATier()
     {
         var lines = ElementCandidates.Rank([Element("w1e1", "Save", "MenuItem"), Element("w1e2", "Save")], "Save", ["Button"]);

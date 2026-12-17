@@ -100,6 +100,13 @@ public sealed record DesktopStateRequest(
     TimeSpan Timeout,
     bool ScreenshotMarks = false)
 {
+    /// <summary>
+    /// observe 'changes': walk for a comparison (<see cref="UIElementFilter.ForComparison"/>): disabled interactable elements
+    /// and texts too, each with its <see cref="ElementStamp"/>, which <see cref="DesktopElements.Stamps"/> carries. Off for
+    /// get_desktop_state and observe 'state'.
+    /// </summary>
+    public bool ForComparison { get; init; }
+
     /// <summary>The sections get_desktop_state reads when include is left out: all but the screenshot.</summary>
     public static IReadOnlySet<DesktopStateSection> DefaultInclude { get; } = new HashSet<DesktopStateSection>
     {
@@ -175,7 +182,16 @@ public sealed record DesktopElements(
     UIElementTruncationReason? TruncationReason,
     ElementSearchScope Scope,
     AccessibilityWarmupInfo? AccessibilityWarmup = null,
-    IReadOnlyList<string>? Warnings = null);
+    IReadOnlyList<string>? Warnings = null)
+{
+    /// <summary>
+    /// A comparison read only (<see cref="DesktopStateRequest.ForComparison"/>): the stamp of each element line of
+    /// <see cref="Text"/>, in the order of the lines (header lines not counted), null for a line read without one. Never
+    /// serialized.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<ElementStamp?>? Stamps { get; init; }
+}
 
 /// <summary>A part of get_desktop_state's observation that was not read, and why; the rest of the observation is still returned.</summary>
 /// <param name="Section">windows, focus, elements, popups, screenshot, or target (the window the call reads: its elements,
@@ -230,11 +246,13 @@ public sealed record DesktopStateSnapshot(DesktopState State, EncodedImage? Imag
 /// <summary>
 /// What observe 'changes' returns: get_desktop_state's read of the window acted on before the action, compared with the same
 /// read after it. Element lines are get_desktop_state's lines without indentation, matched by ref; a line that only moved or
-/// changed size is not a change (<see cref="Moved"/> counts them).
+/// changed size is not a change (<see cref="Moved"/> counts them). The two reads also keep the disabled controls and the
+/// texts with a name, and compare each element's toggle, selection, expand state and value (by a hash, never returned).
 /// </summary>
-/// <param name="Changed">False when the two reads hold the same lines and the window in front, the focus and the popups did
-/// not change; null when the reads could not be compared (<see cref="Warning"/> says why, and the result's observed holds the
-/// read after the action).</param>
+/// <param name="Changed">False when nothing the two reads compare differs: the lines, the toggle, selection, expand and value
+/// states, the texts, the window in front, the title, the focus and the popups. Null when it cannot be told: the reads could
+/// not be compared (<see cref="Warning"/> says why, and the result's observed holds the read after the action), or a read was
+/// truncated and no difference was found.</param>
 /// <param name="WindowHandle">The window read after the action: the window acted on, or, when it closed or another window
 /// was read, that window (<see cref="Added"/> then lists its lines).</param>
 /// <param name="WindowTitle">Its title.</param>
@@ -252,12 +270,16 @@ public sealed record DesktopStateSnapshot(DesktopState State, EncodedImage? Imag
 /// <param name="AddedMore">How many more new lines there are.</param>
 /// <param name="Removed">The element lines that are gone, without bounds, at most 10.</param>
 /// <param name="RemovedMore">How many more lines are gone.</param>
-/// <param name="Updated">The lines whose name, identity, enabled or offscreen state changed, as they are now, each followed by
-/// what it was, such as <c>(was 'Save')</c> or <c>(was disabled)</c>; at most 10.</param>
+/// <param name="Updated">The lines that changed, as they are now without bounds, each followed by what changed: such as
+/// <c>(was 'Save')</c>, <c>(now disabled)</c>, <c>(now on)</c>, <c>(now selected)</c>, <c>(now expanded)</c> or
+/// <c>(value changed)</c>; a text whose name changed too. At most 10.</param>
 /// <param name="UpdatedMore">How many more lines changed.</param>
 /// <param name="Moved">How many elements only moved or changed size.</param>
-/// <param name="Truncated">True when a read held fewer lines than the window has (maxElements, the deadline): a line at the
-/// edge of the read may show as added or removed.</param>
+/// <param name="TextsAddedOrRemoved">How many texts that are not interactable (Text and StatusBar elements) appeared or went:
+/// counted, not listed.</param>
+/// <param name="Truncated">True when a read held fewer lines than the window has (the cap of 500, a part that could not be
+/// read). A line missing from the truncated read is then not reported removed (or, for the read before, added), as it may
+/// lie past the cap.</param>
 /// <param name="Errors">The target and elements errors of the read after the action.</param>
 /// <param name="Warning">Why the reads could not be compared, or what limits the comparison.</param>
 public sealed record ObservedChanges(
@@ -279,6 +301,7 @@ public sealed record ObservedChanges(
     string? Updated = null,
     int? UpdatedMore = null,
     int? Moved = null,
+    int? TextsAddedOrRemoved = null,
     bool? Truncated = null,
     IReadOnlyList<DesktopStateError>? Errors = null,
     string? Warning = null);

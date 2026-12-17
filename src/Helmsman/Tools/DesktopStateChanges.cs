@@ -7,11 +7,14 @@ namespace Helmsman.Tools;
 /// <summary>
 /// observe 'changes': two of get_desktop_state's reads of one window, before an action and after it, compared into a small
 /// <see cref="ObservedChanges"/>. Element lines are matched by ref (a line without a ref by its text); a line whose bounds
-/// alone differ only moved and is counted, not listed.
+/// alone differ only moved and is counted, not listed. With comparison reads (<see cref="DesktopStateRequest.ForComparison"/>)
+/// each line also carries its <see cref="ElementStamp"/>: a toggle, selection, expand or value that changed updates the line,
+/// and the texts that are not interactable are compared by name, their lines added or removed only counted.
 /// </summary>
 /// <remarks>
 /// Both reads are get_desktop_state's own, under its target policy, so the comparison holds nothing a 'state' observation
-/// would not: the lines removed are lines of the same window, read by the same rules, a moment before.
+/// would not: the lines removed are lines of the same window, read by the same rules, a moment before. A value is compared by
+/// its hash only and never returned.
 /// </remarks>
 public static partial class DesktopStateChanges
 {
@@ -88,22 +91,39 @@ public static partial class DesktopStateChanges
             Truncated: truncated,
             Errors: errors);
 
-        var afterLines = Parse(after.Elements?.Text);
+        var afterLines = Parse(after.Elements);
         if (after.WindowHandle != before.WindowHandle)
         {
             // Another window was read (the one acted on closed, or another took the front): its lines are all new to the agent
-            var (all, allMore) = Listed(afterLines, MaxAdded, withSections: true);
+            var (all, allMore) = Listed(afterLines.Where(l => !l.TextOnly).ToList(), MaxAdded, withSections: true);
+            var texts = afterLines.Count(l => l.TextOnly);
             return changes with
             {
                 Changed = true,
                 WindowClosed = beforeWindowGone ? true : null,
                 WindowWas = before.WindowHandle,
                 Added = all,
-                AddedMore = allMore
+                AddedMore = allMore,
+                TextsAddedOrRemoved = texts > 0 ? texts : null
             };
         }
 
-        var (added, removed, updated, moved) = Diff(Parse(before.Elements?.Text), afterLines);
+        var (added, removed, updated, moved) = Diff(Parse(before.Elements), afterLines);
+
+        // A line missing from a truncated read may lie past its cap: it is not reported gone (or new) for that
+        if (after.Elements?.Truncated == true)
+        {
+            removed.Clear();
+        }
+
+        if (before.Elements?.Truncated == true)
+        {
+            added.Clear();
+        }
+
+        var textCount = added.Count(l => l.TextOnly) + removed.Count(l => l.TextOnly);
+        added.RemoveAll(l => l.TextOnly);
+        removed.RemoveAll(l => l.TextOnly);
         var (addedText, addedMore) = Listed(added, MaxAdded, withSections: true);
         var (removedText, removedMore) = Listed(removed.Select(l => l with { Section = null, Text = l.Identity }).ToList(), MaxRemoved,
             withSections: false);
@@ -119,14 +139,15 @@ public static partial class DesktopStateChanges
             RemovedMore = removedMore,
             Updated = updatedText,
             UpdatedMore = updatedMore,
-            Moved = moved > 0 ? moved : null
+            Moved = moved > 0 ? moved : null,
+            TextsAddedOrRemoved = textCount > 0 ? textCount : null
         };
 
-        return changes with
-        {
-            Changed = foreground != null || opened.Count > 0 || closed.Count > 0 || focus != null || valueChanged == true ||
-                      titleWas != null || added.Count > 0 || removed.Count > 0 || updated.Count > 0
-        };
+        var changed = foreground != null || opened.Count > 0 || closed.Count > 0 || focus != null || valueChanged == true ||
+                      titleWas != null || added.Count > 0 || removed.Count > 0 || updated.Count > 0 || textCount > 0;
+
+        // A truncated read in which nothing differs may still hide a change past its cap: unknown, not unchanged
+        return changes with { Changed = changed ? true : truncated == true ? null : false };
     }
 
     /// <summary>The lines new, gone and changed, and how many only moved.</summary>
@@ -159,9 +180,9 @@ public static partial class DesktopStateChanges
                     continue;
                 }
 
-                if (was.Identity != line.Identity)
+                if (What(was, line) is { } what)
                 {
-                    updated.Add(line with { Text = $"{line.Text} ({What(was, line)})" });
+                    updated.Add(line with { Text = $"{SplitFlags(line.Identity).Core} ({what})" });
                 }
                 else if (was.Bounds != line.Bounds)
                 {
@@ -194,8 +215,11 @@ public static partial class DesktopStateChanges
         return true;
     }
 
-    /// <summary>What a changed line was: "was 'Old name'", "was disabled", or the old line.</summary>
-    private static string What(Line was, Line now)
+    /// <summary>
+    /// What changed in a line, such as "was 'Old name'", "now disabled", "now on" or "value changed"; null when only its bounds
+    /// did. States are compared only when both reads carry them.
+    /// </summary>
+    private static string? What(Line was, Line now)
     {
         var parts = new List<string>();
         var (wasCore, wasFlags) = SplitFlags(was.Identity);
@@ -204,23 +228,48 @@ public static partial class DesktopStateChanges
         {
             var wasName = QuotedName(wasCore, was.Ref);
             var nowName = QuotedName(nowCore, now.Ref);
-            parts.Add(Without(wasCore, wasName) == Without(nowCore, nowName)
+            parts.Add("was " + (Without(wasCore, wasName) == Without(nowCore, nowName)
                 ? wasName ?? "unnamed"
-                : was.Ref is { } elementRef && wasCore.StartsWith(elementRef + " ", StringComparison.Ordinal) ? wasCore[(elementRef.Length + 1)..] : wasCore);
+                : was.Ref is { } elementRef && wasCore.StartsWith(elementRef + " ", StringComparison.Ordinal) ? wasCore[(elementRef.Length + 1)..] : wasCore));
         }
 
         Flag("disabled", "enabled");
         Flag("offscreen", "onscreen");
-        return "was " + string.Join(", ", parts);
+        if (was.Stamp is { } a && now.Stamp is { } b)
+        {
+            State(a.ToggleState, b.ToggleState, s => s switch { 0 => "off", 1 => "on", _ => "indeterminate" });
+            State(a.IsSelected, b.IsSelected, s => s ? "selected" : "unselected");
+            State(a.ExpandCollapseState, b.ExpandCollapseState, s => s switch
+            {
+                0 => "collapsed", 1 => "expanded", 2 => "partly expanded", _ => "a leaf"
+            });
+            if (Differs(a.RangeValue, b.RangeValue) || Differs(a.ValueHash, b.ValueHash))
+            {
+                parts.Add("value changed");
+            }
+        }
+
+        return parts.Count > 0 ? string.Join(", ", parts) : null;
 
         void Flag(string set, string unset)
         {
             var before = wasFlags.Contains($"[{set}]", StringComparison.Ordinal);
             if (before != nowFlags.Contains($"[{set}]", StringComparison.Ordinal))
             {
-                parts.Add(before ? set : unset);
+                parts.Add("now " + (before ? unset : set));
             }
         }
+
+        void State<TState>(TState? before, TState? after, Func<TState, string> name) where TState : struct
+        {
+            if (before is { } x && after is { } y && !EqualityComparer<TState>.Default.Equals(x, y))
+            {
+                parts.Add("now " + name(y));
+            }
+        }
+
+        static bool Differs<TValue>(TValue? before, TValue? after) where TValue : struct =>
+            before.HasValue && after.HasValue && !EqualityComparer<TValue>.Default.Equals(before.Value, after.Value);
     }
 
     private static string Without(string core, string? name) =>
@@ -292,10 +341,14 @@ public static partial class DesktopStateChanges
         }
     }
 
-    /// <summary>get_desktop_state's element text as lines, without indentation, each with the header line it follows.</summary>
-    private static List<Line> Parse(string? text)
+    /// <summary>
+    /// get_desktop_state's element text as lines, without indentation, each with the header line it follows and, from a
+    /// comparison read, its stamp.
+    /// </summary>
+    private static List<Line> Parse(DesktopElements? elements)
     {
         var lines = new List<Line>();
+        var text = elements?.Text;
         if (string.IsNullOrEmpty(text))
         {
             return lines;
@@ -322,6 +375,15 @@ public static partial class DesktopStateChanges
             var bounds = BoundsPattern().Match(line);
             lines.Add(new Line(line, elementRef, bounds.Success ? line.Remove(bounds.Index, bounds.Length) : line,
                 bounds.Success ? bounds.Value : null, section));
+        }
+
+        // The stamps follow the lines one for one; a list that does not fit them is not used
+        if (elements!.Stamps is { } stamps && stamps.Count == lines.Count)
+        {
+            for (var i = 0; i < lines.Count; i++)
+            {
+                lines[i] = lines[i] with { Stamp = stamps[i] };
+            }
         }
 
         return lines;
@@ -364,7 +426,14 @@ public static partial class DesktopStateChanges
         (string.IsNullOrEmpty(popup.Title) ? string.Empty : " " + UIElementTextFormat.Quote(popup.Title));
 
     /// <summary>An element line: the line, its ref, the line without bounds, the bounds, and the header line it follows.</summary>
-    private sealed record Line(string Text, string? Ref, string Identity, string? Bounds, string? Section);
+    private sealed record Line(string Text, string? Ref, string Identity, string? Bounds, string? Section)
+    {
+        /// <summary>What a comparison read compares besides the line, or null.</summary>
+        public ElementStamp? Stamp { get; init; }
+
+        /// <summary>A text that is not interactable: added or removed, it is counted, not listed.</summary>
+        public bool TextOnly => Stamp?.TextOnly == true;
+    }
 
     [GeneratedRegex(@"^w\d+e\d+$")]
     private static partial Regex RefPattern();

@@ -44,6 +44,9 @@ public static class UiaIds
     public const int IsItemContainerPatternAvailableProperty = 30108;
     public const int IsVirtualizedItemPatternAvailableProperty = 30109;
     public const int ValueValueProperty = 30045;
+    public const int RangeValueValueProperty = 30047;
+    public const int ExpandCollapseExpandCollapseStateProperty = 30070;
+    public const int SelectionItemIsSelectedProperty = 30079;
     public const int ToggleToggleStateProperty = 30086;
 
     // Patterns

@@ -268,7 +268,7 @@ public class InputSimulationTools
         result = result with { RequestedFrom = from.Requested, RequestedTo = to.Requested };
         return await ActionObservation.ResultAsync(result, result.Success, Acted(to.Target, result.DropWindow ?? result.ReceivingWindow),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (dragged, observed) => dragged with { Observed = observed },
-            _desktopState, _windowService, cancellationToken, before, (dragged, changes) => dragged with { Changes = changes }).ConfigureAwait(false);
+            _desktopState, _windowService, cancellationToken, ActionObservation.Attempted(before, result.ErrorCode.ToString()), (dragged, changes) => dragged with { Changes = changes }).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "mouse_move", Title = "Move Mouse Pointer", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
@@ -448,7 +448,7 @@ public class InputSimulationTools
             .ConfigureAwait(false);
         return await ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (typed, observed) => typed with { Observed = observed },
-            _desktopState, _windowService, cancellationToken, before, (typed, changes) => typed with { Changes = changes }).ConfigureAwait(false);
+            _desktopState, _windowService, cancellationToken, ActionObservation.Attempted(before, result.ErrorCode.ToString()), (typed, changes) => typed with { Changes = changes }).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "send_keys", Title = "Send Keys", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
@@ -495,7 +495,7 @@ public class InputSimulationTools
         var result = await _inputService.SendKeysAsync(keys, target, releaseHeldModifiers, delayMs, cancellationToken).ConfigureAwait(false);
         return await ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (sent, observed) => sent with { Observed = observed },
-            _desktopState, _windowService, cancellationToken, before, (sent, changes) => sent with { Changes = changes }).ConfigureAwait(false);
+            _desktopState, _windowService, cancellationToken, ActionObservation.Attempted(before, result.ErrorCode.ToString()), (sent, changes) => sent with { Changes = changes }).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "press_keys", Title = "Press Keys", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
@@ -564,7 +564,7 @@ public class InputSimulationTools
 
         return await ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (pressed, observed) => pressed with { Observed = observed },
-            _desktopState, _windowService, cancellationToken, before, (pressed, changes) => pressed with { Changes = changes }).ConfigureAwait(false);
+            _desktopState, _windowService, cancellationToken, ActionObservation.Attempted(before, result.ErrorCode.ToString()), (pressed, changes) => pressed with { Changes = changes }).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -625,7 +625,7 @@ public class InputSimulationTools
         ObservationBaseline? before = null) =>
         ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (clicked, observed) => clicked with { Observed = observed },
-            _desktopState, _windowService, cancellationToken, before, (clicked, changes) => clicked with { Changes = changes });
+            _desktopState, _windowService, cancellationToken, ActionObservation.Attempted(before, result.ErrorCode.ToString()), (clicked, changes) => clicked with { Changes = changes });
 
     /// <summary>
     /// The window the input was for, to observe after it: the target window, else the window it went to (the window at the

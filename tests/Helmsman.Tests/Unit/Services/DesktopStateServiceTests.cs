@@ -142,6 +142,65 @@ public class DesktopStateServiceTests
     }
 
     [Fact]
+    public async Task APlainRead_AsksForNoComparison_AndCarriesNoStamps()
+    {
+        var (state, _) = await CreateSut().GetStateAsync(Request(), CancellationToken.None);
+
+        _walks.Should().ContainSingle().Which.Filter!.ForComparison.Should().BeFalse();
+        state.Elements!.Stamps.Should().BeNull("a plain read costs and returns what it did before observe 'changes'");
+    }
+
+    [Fact]
+    public async Task AComparisonRead_PassesTheComparisonFilter_AndCarriesOneStampPerElementLine()
+    {
+        // Arrange
+        var on = new ElementStamp(ToggleState: 1);
+        _elements.Setup(e => e.GetUIElementsAsync(It.IsAny<nint>(), It.IsAny<int>(), It.IsAny<UIElementFilter?>(),
+                It.IsAny<IProgress<OperationProgress>?>(), It.IsAny<CancellationToken>()))
+            .Callback((nint handle, int _, UIElementFilter? filter, IProgress<OperationProgress>? _, CancellationToken _) => _walks.Add((handle, filter)))
+            .ReturnsAsync((nint handle, int _, UIElementFilter? _, IProgress<OperationProgress>? _, CancellationToken _) => Walk(handle,
+                Element("w4120035e7", "CheckBox", "Remember me") with { Stamp = on },
+                Element("w4120035e8", "Text", "Ready") with { Stamp = new ElementStamp(TextOnly: true) }));
+
+        // Act
+        var (state, _) = await CreateSut().GetStateAsync(Request(include: new HashSet<DesktopStateSection> { DesktopStateSection.Elements })
+            with { ForComparison = true }, CancellationToken.None);
+
+        // Assert
+        _walks.Should().ContainSingle().Which.Filter!.ForComparison.Should().BeTrue();
+        state.Elements!.Stamps.Should().Equal(on, new ElementStamp(TextOnly: true));
+        JsonSerializer.Serialize(state, ToolJson.SerializerOptions).Should().NotContain("ToggleState").And.NotContain("stamps");
+    }
+
+    [Fact]
+    public async Task TheFocusedElementsValueStamp_IsTheHashOfItsWholeValue()
+    {
+        _inspection.Setup(i => i.GetFocusedElementAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusedElementResult(true,
+                new UIElementDetails("Notes", "Edit", null, null, "Win32", new BoundsDto(8, 80, 1200, 700),
+                    true, false, true, true, false, ["Value"], Value: "first 200", ValueTruncated: true, Ref: "w4120035e3") { ValueHash = 1234 },
+                Notepad, "notes.txt - Notepad", 4242, "notepad", 3));
+
+        var (state, _) = await CreateSut().GetStateAsync(Request(), CancellationToken.None);
+
+        state.Focus!.ValueStamp.Should().Be(1234, "an edit past the returned part of a long value must change the stamp");
+    }
+
+    [Fact]
+    public async Task APasswordFieldInFocus_HasNoValueStamp()
+    {
+        _inspection.Setup(i => i.GetFocusedElementAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusedElementResult(true,
+                new UIElementDetails("Password", "Edit", null, null, "Win32", new BoundsDto(8, 80, 300, 24),
+                    true, false, true, true, true, ["Value"], Value: "hunter2", Ref: "w4120035e3") { ValueHash = 99 },
+                Notepad, "notes.txt - Notepad", 4242, "notepad", 3));
+
+        var (state, _) = await CreateSut().GetStateAsync(Request(), CancellationToken.None);
+
+        state.Focus!.ValueStamp.Should().BeNull("a password field's value is never compared");
+    }
+
+    [Fact]
     public async Task TheFocusedElementsValue_IsNeverReturned()
     {
         var (state, _) = await CreateSut().GetStateAsync(Request(), CancellationToken.None);

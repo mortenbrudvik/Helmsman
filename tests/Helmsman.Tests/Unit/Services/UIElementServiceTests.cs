@@ -385,6 +385,51 @@ public class UIElementServiceTests
     }
 
     [Fact]
+    public async Task GetUIElements_ForComparison_KeepsDisabledControlsAndNamedTexts_WithTheirStamps()
+    {
+        // Arrange
+        Window(
+            Node("Pane", "Panel").With(
+                Node("Text", "Display is 42"),
+                Node("Text", ""),
+                new FakeUiaNode("StatusBar", "Ready"),
+                new FakeUiaNode("CheckBox", "Remember me") { ActionPatterns = ["Toggle"], Stamp = new ElementStamp(ToggleState: 1) },
+                new FakeUiaNode("Edit", "Name") { IsKeyboardFocusable = true, ActionPatterns = ["Value"], Value = "Ada" },
+                new FakeUiaNode("Edit", "Password") { IsKeyboardFocusable = true, ActionPatterns = ["Value"], Value = "hunter2", IsPassword = true },
+                new FakeUiaNode("Button", "Off") { IsEnabled = false, ActionPatterns = ["Invoke"] }));
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle,
+            filter: new UIElementFilter(InteractableOnly: true) { ForComparison = true });
+
+        // Assert - the pane and the text without a name stay out
+        Shape(result.Elements).Should().Be("Display is 42,Ready,Remember me,Name,Password,Off");
+        _tree.StampedFetches.Should().BePositive();
+        var byName = result.Elements!.ToDictionary(e => e.Name!);
+        byName["Display is 42"].Stamp!.TextOnly.Should().BeTrue();
+        byName["Ready"].Stamp!.TextOnly.Should().BeTrue();
+        byName["Remember me"].Stamp.Should().Be(new ElementStamp(ToggleState: 1));
+        byName["Name"].Stamp!.ValueHash.Should().Be(StringComparer.Ordinal.GetHashCode("Ada"));
+        byName["Password"].Stamp!.ValueHash.Should().BeNull("a password field's value is never read or hashed");
+        byName["Off"].IsEnabled.Should().BeFalse("a control that became disabled is reported as disabled, not as gone");
+        byName["Off"].Stamp!.TextOnly.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GetUIElements_WithoutComparison_AsksForNoStamps()
+    {
+        // Arrange
+        Window(new FakeUiaNode("CheckBox", "Remember me") { ActionPatterns = ["Toggle"], Stamp = new ElementStamp(ToggleState: 1) });
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle, filter: new UIElementFilter(InteractableOnly: true));
+
+        // Assert
+        _tree.StampedFetches.Should().Be(0);
+        result.Elements!.Should().OnlyContain(e => e.Stamp == null);
+    }
+
+    [Fact]
     public async Task GetUIElements_InteractableOnly_UsesTheFocusabilityAndPatternsFetchedWithTheLevel()
     {
         // Arrange

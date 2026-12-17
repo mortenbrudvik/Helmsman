@@ -552,6 +552,29 @@ public class ElementActionToolTests
         byCriteria.Payload<ElementActionResult>().Observed.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData("TargetDeniedByPolicy")]
+    [InlineData("PausedByUser")]
+    [InlineData("BlockedByModal")]
+    public async Task ObserveChanges_ActRefusedBeforeItWasTried_HasNoChanges_AndNoReadAfter(string errorCode)
+    {
+        var sut = CreateObservingSut();
+        var reads = 0;
+        _desktopState.Setup(s => s.GetStateAsync(It.IsAny<DesktopStateRequest>(), It.IsAny<CancellationToken>()))
+            .Callback(() => reads++)
+            .ReturnsAsync((DesktopStateRequest request, CancellationToken _) => new DesktopStateSnapshot(
+                new DesktopState(true, request.Window ?? 0x77, "before", null, SessionLockState.Unlocked, null, null,
+                    new DesktopInputState(false), null, null, null, null, null, null, 9), null));
+        _actions.Setup(a => a.ActAsync(It.IsAny<ElementActionRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ElementActionResult(false, "invoke", "w1e7", Handle,
+                Error: "Refused.", ErrorCode: errorCode));
+
+        var result = await sut.ElementAction(ElementActionKind.Invoke, @ref: "w1e7", observe: ObserveMode.Changes);
+
+        result.Payload<ElementActionResult>().Changes.Should().BeNull("a refused act changed nothing");
+        reads.Should().Be(1, "only the read before, made before the refusal was known");
+    }
+
     [Fact]
     public async Task ObserveChanges_ElementNotFound_ReadsNothing_NothingWasDone()
     {
@@ -570,25 +593,59 @@ public class ElementActionToolTests
         var queries = new List<ElementQuery>();
         _search.Setup(s => s.FindAsync(It.IsAny<ElementQuery>(), It.IsAny<CancellationToken>()))
             .Callback((ElementQuery query, CancellationToken _) => queries.Add(query))
-            .ReturnsAsync((ElementQuery query, CancellationToken _) => queries.Count == 1
-                ? Found(0)
-                : Found(5,
-                    Element("w1e1", "Save as"),
-                    Element("w1e2", "Open"),
-                    Element("w1e3", "save") with { ControlType = "MenuItem" },
+            .ReturnsAsync((ElementQuery query, CancellationToken _) => queries.Count switch
+            {
+                1 => Found(0),
+                // The search by the name's words reaches the whole window, past the first elements in tree order
+                2 => Found(2, Element("w1e3", "save") with { ControlType = "MenuItem" }, Element("w1e900", "Save as")),
+                _ => Found(5,
+                    Element("w1e1", "Open"),
                     new FoundElement("w1e4", "Saved", "Text", null, null, null, null, true, false, []),
-                    Element("w1e5", "Sav")));
+                    Element("w1e3", "save") with { ControlType = "MenuItem" },
+                    Element("w1e5", "Sav"),
+                    Element("w1e6", "B"))
+            });
 
         var result = await CreateSut().ElementAction(ElementActionKind.Invoke, handle: Handle, name: "Save", controlType: "Button")
             .Payload<ElementActionResult>();
 
         result.ErrorCode.Should().Be(nameof(UIElementErrorCode.ElementNotFound));
-        result.Error.Should().Contain("Nothing was done").And.Contain("candidates");
-        // The same name first, though of another type; then names that hold it or that it holds, the closest first
-        result.Candidates.Should().Equal("w1e3 MenuItem 'save'", "w1e5 Button 'Sav'", "w1e1 Button 'Save as'");
-        (queries[1].VisibleOnly, queries[1].EnabledOnly, queries[1].WindowHandle).Should().Be((true, true, Handle));
-        queries[1].IncludeHostPopups.Should().BeFalse("the agent's own host is never listed");
+        result.Error.Should().Contain("Nothing was done.").And.EndWith("text. Candidates lists the nearest interactable elements.");
+        // The same name first, though of another type, listed once; then names that hold it or that it holds, the closest first
+        result.Candidates.Should().Equal("w1e3 MenuItem 'save'", "w1e5 Button 'Sav'", "w1e900 Button 'Save as'");
+        (queries[1].Name, queries[1].NameMatch).Should().Be((@"\bSave", ElementNameMatch.Regex));
+        queries.Skip(1).Should().OnlyContain(q => q.VisibleOnly && q.EnabledOnly && q.WindowHandle == Handle && !q.IncludeHostPopups,
+            "the agent's own host is never listed");
+        queries[2].Name.Should().BeNull("the second read is the window's elements in tree order, for names alike but not held");
         _actions.Verify(a => a.ActAsync(It.IsAny<ElementActionRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ElementNotFound_WhoseCandidatesSearchFails_IsTheBareElementNotFound()
+    {
+        var calls = 0;
+        _search.Setup(s => s.FindAsync(It.IsAny<ElementQuery>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => ++calls == 1 ? Found(0) : throw new TimeoutException("UI Automation did not answer."));
+
+        var result = await CreateSut().ElementAction(ElementActionKind.Invoke, handle: Handle, name: "Save")
+            .Payload<ElementActionResult>();
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.ElementNotFound));
+        result.Candidates.Should().BeNull();
+        result.Error.Should().NotContain("Candidates");
+    }
+
+    [Fact]
+    public async Task ElementNotFound_CandidatesNeverTakeLongerThanTheirBound()
+    {
+        var timeouts = new List<TimeSpan?>();
+        _search.Setup(s => s.FindAsync(It.IsAny<ElementQuery>(), It.IsAny<CancellationToken>()))
+            .Callback((ElementQuery query, CancellationToken _) => timeouts.Add(query.Timeout))
+            .ReturnsAsync(Found(0));
+
+        await CreateSut().ElementAction(ElementActionKind.Invoke, handle: Handle, name: "Save", timeoutMs: 30000);
+
+        timeouts.Skip(1).Should().HaveCount(2).And.OnlyContain(t => t <= TimeSpan.FromSeconds(2));
     }
 
     [Fact]

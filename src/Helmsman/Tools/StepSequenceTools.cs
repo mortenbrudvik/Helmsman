@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol;
@@ -41,16 +42,28 @@ public class StepSequenceTools
     /// </param>
     public StepSequenceTools(IInputSession session, IWindowService windows, IElementRegistry elements, InputGuardOptions keyGuard,
         ITakeoverMonitor takeover, INativeKeyboardLayoutWrapper? keyboardLayout = null)
-        : this(session, windows, elements, keyGuard, takeover, desktopState: null, keyboardLayout)
     {
+        _windows = windows;
+        _desktopState = null;
+        _runner = new StepRunner(session, windows, elements, keyGuard, takeover, keyboardLayout: keyboardLayout);
     }
 
     /// <inheritdoc cref="StepSequenceTools(IInputSession, IWindowService, IElementRegistry, InputGuardOptions, ITakeoverMonitor, INativeKeyboardLayoutWrapper?)"/>
-    /// <param name="desktopState">get_desktop_state's read, for observe; the server always registers it.</param>
-    /// <remarks>The server builds the tools with this one; the other is 4.4.0's, kept for code built against it.</remarks>
+    /// <param name="desktopState">
+    /// get_desktop_state's read, for observe; the server always registers it. Without it (null, or the 4.4.0 constructor) an
+    /// observe other than 'none' is refused as InvalidArguments.
+    /// </param>
+    /// <remarks>
+    /// The other constructor is 4.4.0's, kept for code built against it. The server creates the tool per call with
+    /// ActivatorUtilities.CreateInstance (ToolJson), which takes the constructor marked <see cref="ActivatorUtilitiesConstructorAttribute"/>:
+    /// this one. The container's own registration (AddSingleton) ignores the mark and takes the longest constructor it can
+    /// fill, which is also this one. keyboardLayout is marked optional (not last, so a call in C# still names it) so that a
+    /// container without the keyboard layout queries can still create the tool, as it could with 4.4.0's constructor.
+    /// </remarks>
     [ActivatorUtilitiesConstructor]
     public StepSequenceTools(IInputSession session, IWindowService windows, IElementRegistry elements, InputGuardOptions keyGuard,
-        ITakeoverMonitor takeover, IDesktopStateService? desktopState, INativeKeyboardLayoutWrapper? keyboardLayout = null)
+        ITakeoverMonitor takeover, [Optional, DefaultParameterValue(null)] INativeKeyboardLayoutWrapper? keyboardLayout,
+        IDesktopStateService? desktopState)
     {
         _windows = windows;
         _desktopState = desktopState;
@@ -77,8 +90,9 @@ public class StepSequenceTools
                  "\"$steps.find.elements[0].ref\". Returns success, ran, total, stoppedBy, and steps (status ok, failed " +
                  "or skipped, errorCode, elapsedMs; result for a failed step, the last step and return: true, warnings " +
                  "for the others), with at " +
-                 "most 2 images. observe reads window once after the last step that ran (also a failed one); one over half " +
-                 "the text is left out with a warning, a screenshot is one of the 2 images. Each step is audited as its own call.")]
+                 "most 2 images. observe reads the window once after the last step that ran (also a failed one); an " +
+                 "observation longer than half the result's text limit is left out with a warning, and a screenshot is one of the " +
+                 "2 images. Each step is audited as its own call.")]
     [ToolResultPayload(typeof(RunStepsResult))]
     public async Task<CallToolResult> RunSteps(
         [Description("The run's window: a window selector, or {\"handle\": n}, resolved to exactly one window before the run; not {\"foreground\": true} alone")]
@@ -127,7 +141,8 @@ public class StepSequenceTools
         }
 
         // observe 'changes' compares with a read just before the run; a failed read never stops the run
-        var before = await ActionObservation.BeforeAsync(observe, handle, _desktopState, cancellationToken).ConfigureAwait(false);
+        var before = await ActionObservation.BeforeAsync(observe, handle, _desktopState, cancellationToken,
+            TimeSpan.FromMilliseconds(maxDurationMs)).ConfigureAwait(false);
         RunObservation? observation = null;
         var run = await _runner.RunAsync(handle, checkedSteps, dispatcher, TimeSpan.FromMilliseconds(maxDurationMs),
             TimeSpan.FromMilliseconds(delayBetweenStepsMs), ToolProgress.ForServices(progress), cancellationToken,

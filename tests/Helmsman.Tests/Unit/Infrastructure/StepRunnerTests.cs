@@ -96,6 +96,40 @@ public class StepRunnerTests
         return error.Message;
     }
 
+    // ---- The read after the run ----
+
+    [Theory]
+    [InlineData(typeof(TimeoutException))]
+    [InlineData(typeof(OperationCanceledException))]
+    [InlineData(typeof(InvalidOperationException))]
+    public async Task AfterRun_ThatFails_IsAWarningOnTheRunsResult_NotALostResult(Type failure)
+    {
+        var steps = Runner().Check([Step(StepTool.GetFocusedElement)], _dispatcher);
+
+        var outcome = await Runner().RunAsync((nint)Window, steps, _dispatcher, Long, TimeSpan.Zero, null, CancellationToken.None,
+            _ => throw (Exception)Activator.CreateInstance(failure, "slow")!);
+
+        outcome.Result.Success.Should().BeTrue("the steps ran; only the read after them failed");
+        outcome.Result.Steps.Should().ContainSingle();
+        outcome.Result.Warning.Should().Contain("observation after the run failed").And.Contain(failure.Name);
+    }
+
+    [Fact]
+    public async Task AfterRun_CancelledByTheClient_CancelsTheCall()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var steps = Runner().Check([Step(StepTool.GetFocusedElement)], _dispatcher);
+
+        await FluentActions.Awaiting(() => Runner().RunAsync((nint)Window, steps, _dispatcher, Long, TimeSpan.Zero, null,
+                cancellation.Token, ct =>
+                {
+                    cancellation.Cancel();
+                    ct.ThrowIfCancellationRequested();
+                    return Task.FromResult(default(StepRunReserve));
+                }))
+            .Should().ThrowAsync<OperationCanceledException>();
+    }
+
     // ---- Checks before the run ----
 
     [Theory]

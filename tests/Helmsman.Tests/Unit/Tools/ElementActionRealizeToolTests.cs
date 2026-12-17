@@ -72,6 +72,14 @@ public class ElementActionRealizeToolTests
     private static FindElementsResult Found(int matchCount, params FoundElement[] elements) =>
         new(true, Handle, "Chat", matchCount, matchCount > elements.Length, elements, 1);
 
+    /// <summary>
+    /// A search for ElementNotFound's candidates: one by the words of the name, or one without criteria, and never one
+    /// that searches a list's items that are not realized.
+    /// </summary>
+    private static bool IsCandidatesQuery(ElementQuery query) =>
+        !query.SearchVirtualized && query.AutomationId == null &&
+        (query.Name == null || query.NameMatch == ElementNameMatch.Regex);
+
     private static async Task<ToolErrorException> RefusedAsync(Func<Task> call) =>
         (await FluentActions.Awaiting(call).Should().ThrowAsync<ToolErrorException>()).Which;
 
@@ -86,9 +94,9 @@ public class ElementActionRealizeToolTests
 
         await CreateSut().ElementAction(ElementActionKind.Realize, handle: Handle, name: name, nameMatch: nameMatch, automationId: automationId);
 
-        // The first query is the action's; one after it, without criteria, looks for ElementNotFound's candidates
+        // The first query is the action's; the ones after it look for ElementNotFound's candidates
         _queries[0].SearchVirtualized.Should().Be(searchVirtualized);
-        _queries.Skip(1).Should().OnlyContain(q => q.Name == null && q.AutomationId == null);
+        _queries.Skip(1).Should().OnlyContain(q => IsCandidatesQuery(q));
     }
 
     [Fact]
@@ -97,7 +105,7 @@ public class ElementActionRealizeToolTests
         await CreateSut().ElementAction(ElementActionKind.Invoke, handle: Handle, name: "Item 05000");
 
         _queries[0].SearchVirtualized.Should().BeFalse("an item that is not realized cannot be invoked: realize it first");
-        _queries.Skip(1).Should().OnlyContain(q => q.Name == null && q.AutomationId == null);
+        _queries.Skip(1).Should().OnlyContain(q => IsCandidatesQuery(q));
     }
 
     [Theory]

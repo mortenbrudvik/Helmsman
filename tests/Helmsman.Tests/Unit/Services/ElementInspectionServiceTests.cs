@@ -86,12 +86,46 @@ public class ElementInspectionServiceTests
             IsPassword: false,
             Patterns: result.Element!.Patterns,
             Value: "user@example.com",
-            ValueTruncated: false));
+            ValueTruncated: false) { ValueHash = StringComparer.Ordinal.GetHashCode("user@example.com") });
         result.Element.Patterns.Should().Equal("Value");
         result.WindowHandle.Should().Be(TopLevel, "the nearest window above the element is the Form pane, whose root is the top-level window");
         result.WindowTitle.Should().Be("Sign in - App");
         result.ProcessId.Should().Be(4242);
         result.ProcessName.Should().Be("app");
+    }
+
+    [Fact]
+    public async Task GetFocusedElement_HashesTheWholeValue_SoAnEditPastTheCutIsSeen()
+    {
+        // Arrange - the value is longer than the part returned, and differs only past the cut
+        var whole = new string('a', 300) + "b";
+        _tree.Focused = BuildForm(new FakeUiaNode("Edit", "Notes") { ProcessId = 4242, ActionPatterns = ["Value"], Value = whole });
+
+        // Act
+        var result = await CreateSut().GetFocusedElementAsync(Timeout);
+
+        // Assert
+        result.Element!.ValueTruncated.Should().BeTrue();
+        result.Element.ValueHash.Should().Be(StringComparer.Ordinal.GetHashCode(whole));
+        result.Element.ValueHash.Should().NotBe(StringComparer.Ordinal.GetHashCode(result.Element.Value!));
+    }
+
+    [Fact]
+    public async Task GetFocusedElement_OfAPasswordField_HasNoValueHash()
+    {
+        // Arrange
+        _tree.Focused = BuildForm(new FakeUiaNode("Edit", "Password")
+        {
+            ProcessId = 4242, ActionPatterns = ["Value"], Value = "hunter2", IsPassword = true
+        });
+
+        // Act
+        var result = await CreateSut().GetFocusedElementAsync(Timeout);
+
+        // Assert
+        result.Element!.IsPassword.Should().BeTrue();
+        result.Element.Value.Should().BeNull();
+        result.Element.ValueHash.Should().BeNull("a password field's value is never read or hashed");
     }
 
     [Fact]

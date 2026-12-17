@@ -353,9 +353,8 @@ public class ElementInspectionService : IElementInspectionService
         var interaction = _tree.ReadInteraction(node);
 
         // A password field's value is never read, not even to mask it
-        var (value, truncated) = !identity.IsPassword && interaction.ActionPatterns.Contains("Value")
-            ? Truncate(TryReadValue(node))
-            : (null, false);
+        var whole = !identity.IsPassword && interaction.ActionPatterns.Contains("Value") ? TryReadValue(node) : null;
+        var (value, truncated) = Truncate(whole);
 
         var details = new UIElementDetails(
             Name: EmptyToNull(properties.Name),
@@ -371,7 +370,11 @@ public class ElementInspectionService : IElementInspectionService
             IsPassword: identity.IsPassword,
             Patterns: interaction.ActionPatterns,
             Value: value,
-            ValueTruncated: truncated);
+            ValueTruncated: truncated)
+        {
+            // Of the whole value, so that observe 'changes' sees an edit past the cut
+            ValueHash = whole == null ? null : StringComparer.Ordinal.GetHashCode(whole)
+        };
 
         var element = _registry == null
             ? null

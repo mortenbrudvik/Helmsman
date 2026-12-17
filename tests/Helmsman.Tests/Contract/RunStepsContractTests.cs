@@ -504,6 +504,36 @@ public class RunStepsContractTests
     }
 
     [Fact]
+    public async Task Observe_LongerThanHalfTheResultsText_IsLeftOutWithAWarning_AndTheRunsResultStays()
+    {
+        // Arrange - a window of 300 buttons with long names, far more than the 12,000 characters the observation may take
+        using var services = new ContractServices(ContractMode.Typical);
+        var buttons = Enumerable.Range(1, 300)
+            .Select(i => new UIElementInfo($"A button with a long name, number {i}", "Button", $"button{i}", new BoundsDto(i, i, 80, 20),
+                true, false, Ref: $"w1e{i}"))
+            .ToList();
+        var root = new UIElementInfo("Untitled - Notepad", "Window", null, new BoundsDto(0, 0, 800, 600), true, false, buttons, Ref: "w1e0");
+        services.UiElements.Setup(u => u.GetUIElementsAsync(It.IsAny<nint>(), It.IsAny<int>(), It.IsAny<UIElementFilter?>(),
+                It.IsAny<IProgress<OperationProgress>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((nint handle, int depth, UIElementFilter? _, IProgress<OperationProgress>? _, CancellationToken _) =>
+                new UIElementResult(true, handle, "Untitled - Notepad", [root], 301, depth, 12.5, DepthReached: 1));
+        await using var server = await StartAsync(services);
+        var args = Run(FormFill);
+        args["observe"] = "state";
+
+        // Act
+        var result = await server.CallToolAsync("run_steps", args);
+
+        // Assert
+        result.IsError.Should().NotBe(true, Text(result));
+        var body = Body(result);
+        body.ContainsKey("observed").Should().BeFalse();
+        body["success"]!.GetValue<bool>().Should().BeTrue();
+        body["steps"]!.AsArray().Should().NotBeEmpty();
+        body["warning"]!.GetValue<string>().Should().Contain("observation was left out").And.Contain("12000");
+    }
+
+    [Fact]
     public async Task Observe_AlsoFollowsAFailedStep()
     {
         // Arrange

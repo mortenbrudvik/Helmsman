@@ -422,6 +422,9 @@ public sealed class DesktopStateService : IDesktopStateService
         UIElementTruncationReason? reason = null;
         var popupBudget = popups.Count > 0 ? Math.Max(1, request.MaxElements / PopupShareDivisor) : 0;
 
+        // A comparison read keeps each line's stamp, in the order of the lines
+        var stamps = request.ForComparison ? new List<ElementStamp?>() : null;
+
         foreach (var popup in popups)
         {
             if (popupBudget <= 0 || stop.IsCancellationRequested)
@@ -455,6 +458,7 @@ public sealed class DesktopStateService : IDesktopStateService
 
             Append(text, $"# popup {(long)popup.Handle} {popup.Kind}{(string.IsNullOrEmpty(popup.Title) ? "" : $" {Quote(popup.Title)}")}");
             Append(text, UIElementTextFormat.ToText(elements));
+            AddStamps(stamps, elements);
             count += read.TotalElementCount;
             popupBudget -= read.TotalElementCount;
             if (read.Truncated)
@@ -467,14 +471,16 @@ public sealed class DesktopStateService : IDesktopStateService
         var remaining = request.MaxElements - count;
         if (remaining <= 0)
         {
-            return new ElementsWalk(Elements(text, count, true, UIElementTruncationReason.MaxElements, scope, null), null, excluded);
+            return new ElementsWalk(Stamped(Elements(text, count, true, UIElementTruncationReason.MaxElements, scope, null), stamps),
+                null, excluded);
         }
 
         // Asked to stop during the popups: a window walk started now would only spend the time left before the deadline on
         // its hung-window check and first reads, and hand back nothing
         if (stop.IsCancellationRequested)
         {
-            return new ElementsWalk(Elements(text, count, true, UIElementTruncationReason.Timeout, scope, null), null, excluded);
+            return new ElementsWalk(Stamped(Elements(text, count, true, UIElementTruncationReason.Timeout, scope, null), stamps),
+                null, excluded);
         }
 
         var result = await _elements.GetUIElementsAsync(window, MaxDepth, Filter(request, remaining, warmupBudget, stopGrace), null, stop)
@@ -483,7 +489,8 @@ public sealed class DesktopStateService : IDesktopStateService
         {
             var error = new DesktopStateError("elements", result.ErrorCode.ToString(),
                 result.Error ?? "The window's elements could not be read.");
-            return new ElementsWalk(count > 0 ? Elements(text, count, true, reason ?? UIElementTruncationReason.ElementsSkipped, scope, null) : null,
+            return new ElementsWalk(
+                count > 0 ? Stamped(Elements(text, count, true, reason ?? UIElementTruncationReason.ElementsSkipped, scope, null), stamps) : null,
                 error, excluded);
         }
 
@@ -495,6 +502,7 @@ public sealed class DesktopStateService : IDesktopStateService
             }
 
             Append(text, UIElementTextFormat.ToText(windowElements));
+            AddStamps(stamps, windowElements);
             count += result.TotalElementCount;
         }
 
@@ -506,9 +514,30 @@ public sealed class DesktopStateService : IDesktopStateService
 
         // The window's warnings explain a thin or empty walk (roadmap M3.F16): a minimized or an elevated window
         return new ElementsWalk(
-            Elements(text, count, truncated, truncated ? reason : null, scope, result.AccessibilityWarmup) with { Warnings = result.Warnings },
+            Stamped(Elements(text, count, truncated, truncated ? reason : null, scope, result.AccessibilityWarmup), stamps) with
+            {
+                Warnings = result.Warnings
+            },
             null, excluded, result.Elements);
     }
+
+    /// <summary>Adds the stamps of <paramref name="elements"/>' lines, in the order <see cref="UIElementTextFormat.ToText"/> writes them.</summary>
+    private static void AddStamps(List<ElementStamp?>? stamps, IReadOnlyList<UIElementInfo> elements)
+    {
+        if (stamps == null)
+        {
+            return;
+        }
+
+        foreach (var element in elements)
+        {
+            stamps.Add(element.Stamp);
+            AddStamps(stamps, element.Children ?? []);
+        }
+    }
+
+    private static DesktopElements Stamped(DesktopElements elements, List<ElementStamp?>? stamps) =>
+        stamps == null ? elements : elements with { Stamps = stamps };
 
     /// <summary>
     /// The screenshot with Set-of-Marks marks (roadmap M3.F32), made through capture_with_elements' capture once the elements
@@ -548,7 +577,10 @@ public sealed class DesktopStateService : IDesktopStateService
         VisibleOnly: true,
         MaxElements: maxElements,
         AccessibilityWarmupBudget: warmupBudget,
-        StopGrace: stopGrace);
+        StopGrace: stopGrace)
+    {
+        ForComparison = request.ForComparison
+    };
 
     private static DesktopElements Elements(
         StringBuilder text, int count, bool truncated, UIElementTruncationReason? reason, ElementSearchScope scope,
@@ -587,7 +619,8 @@ public sealed class DesktopStateService : IDesktopStateService
         return new DesktopFocus(element.Ref, element.ControlType, element.Name, AppText.Cut(NullIfEmpty(element.AutomationId)),
             element.Bounds, focused.WindowHandle, focused.ProcessName, element.IsPassword ? true : null)
         {
-            ValueStamp = element.IsPassword || element.Value == null ? null : StringComparer.Ordinal.GetHashCode(element.Value)
+            ValueStamp = element.IsPassword ? null
+                : element.ValueHash ?? (element.Value == null ? null : StringComparer.Ordinal.GetHashCode(element.Value))
         };
     }
 

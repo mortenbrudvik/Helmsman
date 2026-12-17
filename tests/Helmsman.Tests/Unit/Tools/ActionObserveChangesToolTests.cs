@@ -25,6 +25,7 @@ public class ActionObserveChangesToolTests
     private readonly Mock<IDesktopStateService> _desktopState = new();
     private readonly List<string> _order = [];
     private readonly Queue<Func<DesktopStateRequest, DesktopState>> _reads = new();
+    private readonly List<DesktopStateRequest> _requests = [];
 
     public ActionObserveChangesToolTests()
     {
@@ -53,7 +54,11 @@ public class ActionObserveChangesToolTests
             .ReturnsAsync(new DialogResponseResult(true, Dialog, "Notepad", DialogClosed: true));
         _windows.Setup(w => w.IsValidWindow(It.IsAny<nint>())).Returns(true);
         _desktopState.Setup(s => s.GetStateAsync(It.IsAny<DesktopStateRequest>(), It.IsAny<CancellationToken>()))
-            .Callback((DesktopStateRequest request, CancellationToken _) => _order.Add($"read {request.Window}"))
+            .Callback((DesktopStateRequest request, CancellationToken _) =>
+            {
+                _order.Add($"read {request.Window}");
+                _requests.Add(request);
+            })
             .ReturnsAsync((DesktopStateRequest request, CancellationToken _) =>
                 new DesktopStateSnapshot((_reads.Count > 0 ? _reads.Dequeue() : r => State(r.Window ?? InFront, After))(request), null));
     }
@@ -81,7 +86,7 @@ public class ActionObserveChangesToolTests
         payload.Observed.Should().BeNull("changes replaces the whole observation");
         payload.Changes!.Changed.Should().BeTrue();
         payload.Changes.Added.Should().Be("w1e3 Text 'Saved' @10,80 80x20");
-        payload.Changes.Updated.Should().Be("w1e2 Button 'Save' @10,40 80x24 (was disabled)");
+        payload.Changes.Updated.Should().Be("w1e2 Button 'Save' (now enabled)");
     }
 
     [Fact]
@@ -251,6 +256,112 @@ public class ActionObserveChangesToolTests
             .Should().ThrowAsync<ToolErrorException>();
 
         _input.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task BothReads_AreComparisonReads_UpToTheMostElements()
+    {
+        _reads.Enqueue(r => State(r.Window ?? InFront, Before));
+
+        await CreateInputSut().MouseClick(100, 200, windowHandle: Notepad, observe: ObserveMode.Changes);
+
+        _requests.Should().HaveCount(2);
+        _requests.Should().OnlyContain(r => r.ForComparison && r.MaxElements == 500 && r.InteractableOnly);
+    }
+
+    [Fact]
+    public async Task TheReadBefore_HasAShortDeadline()
+    {
+        _reads.Enqueue(r => State(r.Window ?? InFront, Before));
+
+        await CreateInputSut().MouseClick(100, 200, windowHandle: Notepad, observe: ObserveMode.Changes);
+
+        _requests[0].Timeout.Should().Be(TimeSpan.FromMilliseconds(1500), "a hung window must not hold up the action");
+    }
+
+    [Fact]
+    public async Task TheReadBefore_NeverTakesMoreThanTheCallHasLeft()
+    {
+        var before = await ActionObservation.BeforeAsync(ObserveMode.Changes, Notepad, _desktopState.Object, CancellationToken.None,
+            remaining: TimeSpan.FromMilliseconds(400));
+
+        before!.State.Should().NotBeNull();
+        _requests.Should().ContainSingle().Which.Timeout.Should().Be(TimeSpan.FromMilliseconds(400));
+    }
+
+    [Fact]
+    public async Task TheReadBefore_IsNotMade_WhenTheCallHasNoTimeLeft()
+    {
+        var before = await ActionObservation.BeforeAsync(ObserveMode.Changes, Notepad, _desktopState.Object, CancellationToken.None,
+            remaining: TimeSpan.Zero);
+
+        before!.State.Should().BeNull();
+        before.Warning.Should().Contain("not made");
+        _requests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AReadBeforeThatTimedOut_ActsOnce_AndTheReadAfterIsAPlainStateRead()
+    {
+        _reads.Enqueue(r => State(r.Window ?? InFront, Before) with
+        {
+            Elements = new DesktopElements(Before, 2, true, UIElementTruncationReason.Timeout, ElementSearchScope.Window)
+        });
+
+        var result = await CreateInputSut().MouseClick(100, 200, windowHandle: Notepad, observe: ObserveMode.Changes);
+
+        _order.Count(o => o == "click").Should().Be(1);
+        var payload = result.Payload<ClickResult>();
+        payload.Changes!.Changed.Should().BeNull();
+        payload.Observed.Should().NotBeNull();
+        _requests[1].ForComparison.Should().BeFalse("with nothing to compare, the read is the 'state' observation's own");
+        _requests[1].MaxElements.Should().Be(80);
+    }
+
+    [Theory]
+    [InlineData(InputErrorCode.PausedByUser)]
+    [InlineData(InputErrorCode.BlockedByModal)]
+    [InlineData(InputErrorCode.TargetElevated)]
+    [InlineData(InputErrorCode.TargetDeniedByPolicy)]
+    [InlineData(InputErrorCode.TargetIsAgentHost)]
+    public async Task AnActionRefusedBeforeItWasSent_HasNoChanges_AndNoReadAfter(InputErrorCode refusal)
+    {
+        _reads.Enqueue(r => State(r.Window ?? InFront, Before));
+        _input.Setup(s => s.MouseClick(It.IsAny<int>(), It.IsAny<int>(), It.IsAny<MouseButton>(), It.IsAny<int>(),
+                It.IsAny<IReadOnlyList<MouseModifier>>(), It.IsAny<InputTarget>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Callback(() => _order.Add("click"))
+            .Returns(new ClickResult(false, 100, 200, "left", "Refused.", refusal));
+
+        var result = await CreateInputSut().MouseClick(100, 200, windowHandle: Notepad, observe: ObserveMode.Changes);
+
+        result.IsError.Should().BeTrue();
+        _order.Should().Equal($"read {Notepad}", "click");
+        var payload = result.Payload<ClickResult>();
+        payload.Changes.Should().BeNull("a refused action changed nothing");
+        payload.Observed.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task TheClientsCancellationAfterTheAct_CancelsTheReadAfter()
+    {
+        using var cancellation = new CancellationTokenSource();
+        _input.Setup(s => s.MouseClick(It.IsAny<int>(), It.IsAny<int>(), It.IsAny<MouseButton>(), It.IsAny<int>(),
+                It.IsAny<IReadOnlyList<MouseModifier>>(), It.IsAny<InputTarget>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Callback(() =>
+            {
+                _order.Add("click");
+                cancellation.Cancel();
+            })
+            .Returns(new ClickResult(true, 100, 200, "left"));
+        _desktopState.SetupSequence(s => s.GetStateAsync(It.IsAny<DesktopStateRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DesktopStateSnapshot(State(Notepad, Before), null))
+            .ThrowsAsync(new OperationCanceledException(cancellation.Token));
+
+        await FluentActions.Awaiting(() => CreateInputSut().MouseClick(100, 200, windowHandle: Notepad, observe: ObserveMode.Changes,
+                cancellationToken: cancellation.Token))
+            .Should().ThrowAsync<OperationCanceledException>();
+
+        _order.Should().ContainSingle(o => o == "click");
     }
 
     [Fact]

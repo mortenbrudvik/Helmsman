@@ -23,18 +23,18 @@ public static class ActionObservation
     /// <summary>The observe parameter of the input and dialog tools: one text for all of them, so tools/list repeats a short one.</summary>
     public const string ObserveDescription =
         "'state' adds get_desktop_state's observation of the window acted on (else of the window in front) after the action, " +
-        "as observed; 'screenshot' also a capture of it as image content; 'changes' only what the action changed, as changes. " +
+        "as observed; 'screenshot' also a capture of it as image content; 'changes' only what the action changed, as changes " +
+        "(changed false: no element, name, state or value differs). " +
         "Default: 'none'.";
 
     /// <summary>
     /// Why observe cannot be honoured (checked before anything is done), or null: the observation is get_desktop_state's
     /// read, so it follows get_desktop_state being served, as the screenshot follows capture_window.
     /// </summary>
-    /// <exception cref="InvalidOperationException">observe without the desktop state service, which the server always registers.</exception>
     public static string? Error(IDesktopStateService? desktopState, ObserveMode observe) => observe switch
     {
         ObserveMode.None => null,
-        _ when desktopState == null => throw new InvalidOperationException("observe needs the desktop state service; the server always registers it."),
+        _ when desktopState == null => "observe needs get_desktop_state's read, which this server was built without.",
         _ when desktopState.StateUnavailable() is { } stateUnavailable => stateUnavailable,
         ObserveMode.Screenshot => desktopState.ScreenshotUnavailable() is { } unavailable
             ? $"observe 'screenshot': {unavailable} Use observe 'state'."
@@ -53,9 +53,49 @@ public static class ActionObservation
         }
     }
 
+    /// <summary>The longest wait for the read before the action, which delays the action: a hung window must not hold it up.</summary>
+    public static readonly TimeSpan BeforeReadDeadline = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>Less time than this left for the call: the read before the action is not made.</summary>
+    private static readonly TimeSpan MinBeforeRead = TimeSpan.FromMilliseconds(100);
+
     /// <summary>True for an error code that refuses the action for its window: TargetDeniedByPolicy or TargetIsAgentHost.</summary>
     public static bool RefusesWindow(string? errorCode) =>
         errorCode is nameof(InputErrorCode.TargetDeniedByPolicy) or nameof(InputErrorCode.TargetIsAgentHost);
+
+    /// <summary>
+    /// True for an error code that refuses the action before anything was sent: the input was paused, a modal dialog blocks
+    /// the window, the window is elevated, denied or the agent's host, it is in menu mode or no window, the desktop cannot be
+    /// reached, the session is locked, or a closing chord needs a target. Such an action changed nothing, so observe 'changes'
+    /// makes no read after it.
+    /// </summary>
+    public static bool RefusedBeforeActing(string? errorCode) => errorCode is
+        nameof(InputErrorCode.PausedByUser) or nameof(InputErrorCode.BlockedByModal) or nameof(InputErrorCode.TargetElevated) or
+        nameof(InputErrorCode.TargetDeniedByPolicy) or nameof(InputErrorCode.TargetIsAgentHost) or
+        nameof(InputErrorCode.TargetInMenuMode) or nameof(InputErrorCode.InvalidHandle) or
+        nameof(InputErrorCode.DesktopUnavailable) or nameof(InputErrorCode.SessionLocked) or
+        nameof(InputErrorCode.DestructiveChordNeedsTarget);
+
+    /// <summary>
+    /// <paramref name="before"/>, or null when the action was refused before anything was sent
+    /// (<see cref="RefusedBeforeActing"/>): the result then carries no changes.
+    /// </summary>
+    public static ObservationBaseline? Attempted(ObservationBaseline? before, string? errorCode) =>
+        RefusedBeforeActing(errorCode) ? null : before;
+
+    /// <summary>
+    /// The read observe 'changes' compares: get_desktop_state's default sections, up to the most elements it allows (the diff
+    /// caps what is returned), with the disabled controls, the texts and each element's stamp
+    /// (<see cref="DesktopStateRequest.ForComparison"/>).
+    /// </summary>
+    internal static DesktopStateRequest ComparisonRequest(nint? window, TimeSpan? timeout = null)
+    {
+        var request = DesktopStateTools.Request(window, DesktopStateRequest.DefaultInclude, DesktopStateTools.MaxElementsLimit) with
+        {
+            ForComparison = true
+        };
+        return timeout is { } deadline ? request with { Timeout = deadline } : request;
+    }
 
     /// <summary>
     /// observe 'changes': get_desktop_state's read of the window about to be acted on (<paramref name="window"/>, else the
@@ -63,22 +103,29 @@ public static class ActionObservation
     /// check and confirmation, just before the action, and only when the action will be attempted.
     /// </summary>
     /// <remarks>
-    /// A read that fails, cannot read the window or its elements, or runs out of time leaves the baseline without a state:
-    /// the action goes ahead, and the result then carries a warning and the 'state' observation instead of the comparison.
-    /// Only the caller's cancellation is thrown; nothing has been sent then.
+    /// The read has <see cref="BeforeReadDeadline"/>, and never more than <paramref name="remaining"/>, the time the call has
+    /// left. A read that fails, cannot read the window or its elements, or runs out of time leaves the baseline without a
+    /// state: the action goes ahead, and the result then carries a warning and the 'state' observation instead of the
+    /// comparison. Only the caller's cancellation is thrown; nothing has been sent then.
     /// </remarks>
     public static async Task<ObservationBaseline?> BeforeAsync(
-        ObserveMode observe, nint? window, IDesktopStateService? desktopState, CancellationToken cancellationToken)
+        ObserveMode observe, nint? window, IDesktopStateService? desktopState, CancellationToken cancellationToken,
+        TimeSpan? remaining = null)
     {
         if (observe != ObserveMode.Changes || desktopState == null)
         {
             return null;
         }
 
+        var deadline = remaining is { } left && left < BeforeReadDeadline ? left : BeforeReadDeadline;
+        if (deadline < MinBeforeRead)
+        {
+            return new ObservationBaseline(null, "The read before the action was not made: the call had no time left for it.");
+        }
+
         try
         {
-            var snapshot = await desktopState.GetStateAsync(DesktopStateTools.Request(window, DesktopStateRequest.DefaultInclude),
-                cancellationToken).ConfigureAwait(false);
+            var snapshot = await desktopState.GetStateAsync(ComparisonRequest(window, deadline), cancellationToken).ConfigureAwait(false);
             return DesktopStateChanges.Unusable(snapshot.State) is { } why
                 ? new ObservationBaseline(null, $"The read before the action {why}.")
                 : new ObservationBaseline(snapshot.State, null);
@@ -157,18 +204,23 @@ public static class ActionObservation
         CancellationToken cancellationToken)
     {
         var baseline = before.State;
-        var gone = baseline != null && windows?.IsValidWindow((nint)baseline.WindowHandle) == false;
-        nint? read = baseline != null && !gone && !refusedWindow ? (nint)baseline.WindowHandle : Observed(window, refusedWindow, windows);
-        var after = await ReadAsync(read, desktopState, cancellationToken).ConfigureAwait(false);
+        if (baseline == null)
+        {
+            // Nothing to compare with: the 'state' observation, read as observe 'state' reads it
+            var plain = await ReadAsync(Observed(window, refusedWindow, windows), desktopState, comparison: false, cancellationToken)
+                .ConfigureAwait(false);
+            return plain.State == null
+                ? withChanges(result, new ObservedChanges(null, Warning: $"{before.Warning} {plain.Warning}"))
+                : withChanges(withObserved(result, plain.State), new ObservedChanges(null, plain.State.WindowHandle,
+                    plain.State.WindowTitle, Warning: before.Warning + " Observed is the read after it."));
+        }
+
+        var gone = windows?.IsValidWindow((nint)baseline.WindowHandle) == false;
+        nint? read = !gone && !refusedWindow ? (nint)baseline.WindowHandle : Observed(window, refusedWindow, windows);
+        var after = await ReadAsync(read, desktopState, comparison: true, cancellationToken).ConfigureAwait(false);
         if (after.State == null)
         {
             return withChanges(result, new ObservedChanges(null, Warning: after.Warning));
-        }
-
-        if (baseline == null)
-        {
-            return withChanges(withObserved(result, after.State), new ObservedChanges(null, after.State.WindowHandle,
-                after.State.WindowTitle, Warning: before.Warning + " Observed is the read after it."));
         }
 
         if (DesktopStateChanges.Unusable(after.State) is { } why)
@@ -181,7 +233,7 @@ public static class ActionObservation
         if (read != null && after.State.Foreground is { } front && front.Handle != baseline.Foreground?.Handle &&
             front.Handle != after.State.WindowHandle && after.State.Popups?.Any(p => p.Handle == front.Handle) != true)
         {
-            var frontRead = await ReadAsync(null, desktopState, cancellationToken).ConfigureAwait(false);
+            var frontRead = await ReadAsync(null, desktopState, comparison: true, cancellationToken).ConfigureAwait(false);
             if (frontRead.State is { } frontState && DesktopStateChanges.Unusable(frontState) == null &&
                 frontState.WindowHandle != baseline.WindowHandle)
             {
@@ -192,14 +244,17 @@ public static class ActionObservation
         return withChanges(result, DesktopStateChanges.Compare(baseline, after.State, gone));
     }
 
-    /// <summary>get_desktop_state's read of <paramref name="window"/> (null: the window in front), or why there is none.</summary>
+    /// <summary>
+    /// get_desktop_state's read of <paramref name="window"/> (null: the window in front), a comparison read
+    /// (<see cref="ComparisonRequest"/>) or the default one, or why there is none.
+    /// </summary>
     private static async Task<(DesktopState? State, string? Warning)> ReadAsync(
-        nint? window, IDesktopStateService desktopState, CancellationToken cancellationToken)
+        nint? window, IDesktopStateService desktopState, bool comparison, CancellationToken cancellationToken)
     {
         try
         {
-            var snapshot = await desktopState.GetStateAsync(DesktopStateTools.Request(window, DesktopStateRequest.DefaultInclude),
-                cancellationToken).ConfigureAwait(false);
+            var request = comparison ? ComparisonRequest(window) : DesktopStateTools.Request(window, DesktopStateRequest.DefaultInclude);
+            var snapshot = await desktopState.GetStateAsync(request, cancellationToken).ConfigureAwait(false);
             return (snapshot.State, null);
         }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

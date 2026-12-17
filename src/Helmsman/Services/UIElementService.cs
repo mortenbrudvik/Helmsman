@@ -95,6 +95,9 @@ public class UIElementService : IUIElementService
     /// <summary>A walk reports its progress after every this many elements read.</summary>
     public const int ProgressInterval = 100;
 
+    /// <summary>The control types of the texts a comparison read keeps although they are not interactable.</summary>
+    private static readonly HashSet<string> ComparedTextTypes = new(StringComparer.OrdinalIgnoreCase) { "Text", "StatusBar" };
+
     /// <summary>
     /// How many of the elements still waiting a walk stopped by maxElements asks for a child; after that, something is
     /// assumed left unread.
@@ -911,7 +914,10 @@ public class UIElementService : IUIElementService
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    return tree.GetChildElements(node, cancellationToken).Select(e => new Candidate(e.Node, e)).ToList();
+                    var elements = filter?.ForComparison == true
+                        ? tree.GetChildElements(node, withStamps: true, cancellationToken)
+                        : tree.GetChildElements(node, cancellationToken);
+                    return elements.Select(e => new Candidate(e.Node, e)).ToList();
                 }
                 catch (Exception ex) when (ex is not (TimeoutException or OperationCanceledException))
                 {
@@ -1048,6 +1054,7 @@ public class UIElementService : IUIElementService
             UiaNodeProperties properties;
             IReadOnlyList<int>? runtimeId;
             bool included;
+            var textOnly = false;
             try
             {
                 // While the target policy may refuse an element of another process, an element read on its own is read with
@@ -1091,7 +1098,7 @@ public class UIElementService : IUIElementService
                     return;
                 }
 
-                included = PassesFilters(candidate, properties);
+                included = PassesFilters(candidate, properties, out textOnly);
             }
             catch (Exception)
             {
@@ -1109,7 +1116,11 @@ public class UIElementService : IUIElementService
 
             // Registered outside the walk's lock: the registry has its own, and makes no UI Automation call
             var elementRef = included ? refs?.Register(candidate, properties, runtimeId, indexPath, row) : null;
-            var node = new WalkNode(properties, included, elementRef, indexPath) { Row = rowBelow };
+            var node = new WalkNode(properties, included, elementRef, indexPath)
+            {
+                Row = rowBelow,
+                Stamp = filter?.ForComparison == true && included ? StampOf(candidate, textOnly) : null
+            };
             var hosted = level < maxDepth ? PagesHostedBy(candidate, properties, runtimeId) : null;
             lock (_gate)
             {
@@ -1171,7 +1182,7 @@ public class UIElementService : IUIElementService
                     properties,
                     children,
                     framework != null && !string.Equals(framework, enclosingFramework, StringComparison.Ordinal) ? framework : null,
-                    node.Ref));
+                    node.Ref) with { Stamp = node.Stamp });
             }
 
             return output;
@@ -1221,8 +1232,9 @@ public class UIElementService : IUIElementService
         /// reads them (focus and patterns for interactable, a fresh element read for actionable) only when it passes
         /// the filters before. Throws only when the element disappeared.
         /// </summary>
-        private bool PassesFilters(Candidate candidate, UiaNodeProperties properties)
+        private bool PassesFilters(Candidate candidate, UiaNodeProperties properties, out bool textOnly)
         {
+            textOnly = false;
             if (controlTypes != null && !controlTypes.Contains(properties.ControlType))
             {
                 return false;
@@ -1238,6 +1250,19 @@ public class UIElementService : IUIElementService
                 {
                     return false;
                 }
+            }
+
+            if (filter is { InteractableOnly: true, ForComparison: true })
+            {
+                // A comparison read keeps a disabled control, so that it shows as disabled rather than gone, and a text with a
+                // name, so that a status or result that changes is seen
+                if (IsInteractable(candidate))
+                {
+                    return true;
+                }
+
+                textOnly = !string.IsNullOrEmpty(properties.Name) && ComparedTextTypes.Contains(properties.ControlType);
+                return textOnly;
             }
 
             if (filter?.InteractableOnly == true)
@@ -1266,6 +1291,13 @@ public class UIElementService : IUIElementService
         /// or from a fresh read when it was read on its own. An element whose properties cannot be read counts as
         /// skipped and is left out; its subtree is still walked.
         /// </summary>
+        /// <summary>
+        /// The element's stamp for a comparison read: the states its level's read brought (none for an element read on its
+        /// own), and whether it is a text that is not interactable.
+        /// </summary>
+        private static ElementStamp StampOf(Candidate candidate, bool textOnly) =>
+            (candidate.Cached?.Stamp ?? new ElementStamp()) with { TextOnly = textOnly };
+
         private bool IsInteractable(Candidate candidate)
         {
             if (candidate.Cached is { } cached)
@@ -1327,6 +1359,9 @@ public class UIElementService : IUIElementService
         private sealed record WalkNode(UiaNodeProperties? Properties, bool Included, string? Ref, int[] IndexPath)
         {
             public List<WalkNode> Children { get; } = [];
+
+            /// <summary>A comparison read only: what observe 'changes' compares besides the line.</summary>
+            public ElementStamp? Stamp { get; init; }
 
             /// <summary>
             /// The list row of the elements below this one (<see cref="ElementRows"/>), its levels counted from this element
