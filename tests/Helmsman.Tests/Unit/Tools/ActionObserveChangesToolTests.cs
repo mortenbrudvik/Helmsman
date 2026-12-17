@@ -166,6 +166,69 @@ public class ActionObserveChangesToolTests
     }
 
     [Fact]
+    public async Task WithoutADeadline_TheSecondLook_TakesAboutASecondInAll()
+    {
+        // A call without a deadline of its own: the wait and the reads of the second look share about one second
+        var before = await ActionObservation.BeforeAsync(ObserveMode.Changes, Notepad, _desktopState.Object, CancellationToken.None);
+
+        var result = await ActionObservation.ResultAsync(new TypeTextResult(true, 1, 1), true, Notepad, false, ObserveMode.Changes,
+            (r, s) => r with { Observed = s }, _desktopState.Object, _windows.Object, CancellationToken.None, before,
+            (r, c) => r with { Changes = c });
+
+        result.Payload<TypeTextResult>().Changes!.Changed.Should().BeFalse();
+        _requests.Should().HaveCount(3);
+        // The wait can end a little early: a few milliseconds over 1 s - 150 ms are allowed
+        _requests[2].Timeout.Should().BeLessThanOrEqualTo(TimeSpan.FromMilliseconds(860));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1400)]
+    public async Task TheSecondLooksReadOfTheWindowInFront_GetsOnlyWhatIsLeftOfItsBudget(int? remainingMs)
+    {
+        // The second look finds another window in front and reads it too: that read gets what the first read left, no more
+        var before = await ActionObservation.BeforeAsync(ObserveMode.Changes, Notepad, _desktopState.Object, CancellationToken.None,
+            remaining: remainingMs is { } ms ? TimeSpan.FromMilliseconds(ms) : null);
+        _reads.Enqueue(r => State(r.Window ?? InFront, After));
+        _reads.Enqueue(r =>
+        {
+            Thread.Sleep(400);
+            return State(r.Window ?? InFront, After, new DesktopWindow(Dialog, "Save", "notepad", 4242));
+        });
+        _reads.Enqueue(r => State(r.Window ?? Dialog, "w2e1 Button 'OK' @0,0 80x24", new DesktopWindow(Dialog, "Save", "notepad", 4242)));
+
+        var result = await ActionObservation.ResultAsync(new TypeTextResult(true, 1, 1), true, Notepad, false, ObserveMode.Changes,
+            (r, s) => r with { Observed = s }, _desktopState.Object, _windows.Object, CancellationToken.None, before,
+            (r, c) => r with { Changes = c });
+
+        result.Payload<TypeTextResult>().Changes!.Changed.Should().BeTrue();
+        _requests.Should().HaveCount(4);
+        var budget = TimeSpan.FromMilliseconds(remainingMs ?? 1000);
+        _requests[3].Window.Should().BeNull("the window in front is read");
+        _requests[3].Timeout.Should().BeLessThanOrEqualTo(budget - TimeSpan.FromMilliseconds(150 + 400 - 10));
+    }
+
+    [Fact]
+    public async Task ASecondLookThatRanOutOfItsBudget_IsUnknownNotUnchanged()
+    {
+        // The first read after the action took what the call had left: no second look is started
+        var before = await ActionObservation.BeforeAsync(ObserveMode.Changes, Notepad, _desktopState.Object, CancellationToken.None,
+            remaining: TimeSpan.FromMilliseconds(600));
+        _reads.Enqueue(r =>
+        {
+            Thread.Sleep(400);
+            return State(r.Window ?? InFront, After);
+        });
+
+        var result = await ActionObservation.ResultAsync(new TypeTextResult(true, 1, 1), true, Notepad, false, ObserveMode.Changes,
+            (r, s) => r with { Observed = s }, _desktopState.Object, _windows.Object, CancellationToken.None, before,
+            (r, c) => r with { Changes = c });
+
+        result.Payload<TypeTextResult>().Changes!.Changed.Should().BeNull();
+        _requests.Should().HaveCount(2);
+    }
+
+    [Fact]
     public async Task EveryInputTool_ComparesAroundItsInput()
     {
         var tools = CreateInputSut();
