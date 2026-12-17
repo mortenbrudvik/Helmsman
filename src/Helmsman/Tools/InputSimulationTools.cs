@@ -171,8 +171,9 @@ public class InputSimulationTools
                 Pastes: button is MouseButton.Secondary or MouseButton.Middle,
                 NotAllowed: HeldAround(modifiers, "the click") ?? ShownInput.HostButtonRefusal(button)), cancellationToken).ConfigureAwait(false);
         var target = confirmed.Apply(point.Target);
+        var before = await ActionObservation.BeforeAsync(observe, target.WindowHandle, _desktopState, cancellationToken).ConfigureAwait(false);
         return await ObserveAsync(Echo(_inputService.MouseClick(point.X, point.Y, button, clickCount, modifiers ?? [], target,
-            releaseHeldModifiers, cancellationToken), point.Requested), target, observe, cancellationToken).ConfigureAwait(false);
+            releaseHeldModifiers, cancellationToken), point.Requested), target, observe, cancellationToken, before).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "drag", Title = "Drag", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
@@ -240,6 +241,7 @@ public class InputSimulationTools
         var to = Point(toX, toY, effective, captureId, toWindowHandle is { } dropHandle ? Target(dropHandle, null, allowHostTarget) : target);
 
         DragResult result;
+        ObservationBaseline? before = null;
         if ((from.Failure ?? to.Failure) is { } failure)
         {
             result = new DragResult(false, from.X, from.Y, to.X, to.Y,
@@ -257,6 +259,8 @@ public class InputSimulationTools
                     Pastes: true),
                 cancellationToken).ConfigureAwait(false);
             (@from, to) = (@from with { Target = confirmed.Apply(@from.Target) }, to with { Target = confirmed.Apply(to.Target) });
+            before = await ActionObservation.BeforeAsync(observe, to.Target.WindowHandle ?? from.Target.WindowHandle, _desktopState,
+                cancellationToken).ConfigureAwait(false);
             result = await _inputService.DragAsync(request with { FromX = from.X, FromY = from.Y, ToX = to.X, ToY = to.Y }, from.Target,
                 to.Target, releaseHeldModifiers, cancellationToken).ConfigureAwait(false);
         }
@@ -264,7 +268,7 @@ public class InputSimulationTools
         result = result with { RequestedFrom = from.Requested, RequestedTo = to.Requested };
         return await ActionObservation.ResultAsync(result, result.Success, Acted(to.Target, result.DropWindow ?? result.ReceivingWindow),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (dragged, observed) => dragged with { Observed = observed },
-            _desktopState, _windowService, cancellationToken).ConfigureAwait(false);
+            _desktopState, _windowService, cancellationToken, ActionObservation.Attempted(before, result.ErrorCode.ToString()), (dragged, changes) => dragged with { Changes = changes }).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "mouse_move", Title = "Move Mouse Pointer", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
@@ -439,11 +443,12 @@ public class InputSimulationTools
         {
             method = HostMethod(method);
         }
+        var before = await ActionObservation.BeforeAsync(observe, target.WindowHandle, _desktopState, cancellationToken).ConfigureAwait(false);
         var result = await _inputService.TypeTextAsync(text, delayMs, target, releaseHeldModifiers, controlChars, method, cancellationToken)
             .ConfigureAwait(false);
         return await ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (typed, observed) => typed with { Observed = observed },
-            _desktopState, _windowService, cancellationToken).ConfigureAwait(false);
+            _desktopState, _windowService, cancellationToken, ActionObservation.Attempted(before, result.ErrorCode.ToString()), (typed, changes) => typed with { Changes = changes }).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "send_keys", Title = "Send Keys", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
@@ -486,10 +491,11 @@ public class InputSimulationTools
         target = (await ConfirmAsync(server, [target], 
             new HostInput("send_keys", Content: () => _inputService.PreviewSendKeys(keys, target)), cancellationToken)
             .ConfigureAwait(false)).Apply(target);
+        var before = await ActionObservation.BeforeAsync(observe, target.WindowHandle, _desktopState, cancellationToken).ConfigureAwait(false);
         var result = await _inputService.SendKeysAsync(keys, target, releaseHeldModifiers, delayMs, cancellationToken).ConfigureAwait(false);
         return await ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (sent, observed) => sent with { Observed = observed },
-            _desktopState, _windowService, cancellationToken).ConfigureAwait(false);
+            _desktopState, _windowService, cancellationToken, ActionObservation.Attempted(before, result.ErrorCode.ToString()), (sent, changes) => sent with { Changes = changes }).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "press_keys", Title = "Press Keys", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
@@ -543,6 +549,7 @@ public class InputSimulationTools
         target = (await ConfirmAsync(server, [target],
             new HostInput("press_keys", Content: () => _inputService.PreviewPressKeys(keys, repeat, target)),
             cancellationToken).ConfigureAwait(false)).Apply(target);
+        var before = await ActionObservation.BeforeAsync(observe, target.WindowHandle, _desktopState, cancellationToken).ConfigureAwait(false);
         SendKeysResult result;
         try
         {
@@ -557,7 +564,7 @@ public class InputSimulationTools
 
         return await ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (pressed, observed) => pressed with { Observed = observed },
-            _desktopState, _windowService, cancellationToken).ConfigureAwait(false);
+            _desktopState, _windowService, cancellationToken, ActionObservation.Attempted(before, result.ErrorCode.ToString()), (pressed, changes) => pressed with { Changes = changes }).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -614,10 +621,11 @@ public class InputSimulationTools
     /// The click's tool result, with observe (roadmap M3.F32) get_desktop_state's observation of the window it was for after
     /// it (<see cref="ActionObservation"/>).
     /// </summary>
-    private Task<CallToolResult> ObserveAsync(ClickResult result, InputTarget target, ObserveMode observe, CancellationToken cancellationToken) =>
+    private Task<CallToolResult> ObserveAsync(ClickResult result, InputTarget target, ObserveMode observe, CancellationToken cancellationToken,
+        ObservationBaseline? before = null) =>
         ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (clicked, observed) => clicked with { Observed = observed },
-            _desktopState, _windowService, cancellationToken);
+            _desktopState, _windowService, cancellationToken, ActionObservation.Attempted(before, result.ErrorCode.ToString()), (clicked, changes) => clicked with { Changes = changes });
 
     /// <summary>
     /// The window the input was for, to observe after it: the target window, else the window it went to (the window at the

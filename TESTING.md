@@ -3011,6 +3011,10 @@ images). The scenarios:
 | `form_fill_direct` | The fixture's form with one call per step: focus_window, element_action set_value and toggle, wait_for_element to verify |
 | `form_fill_run_steps` | The same form in one run_steps call: the round trips run_steps saves |
 | `dialog_notice_and_answer` | get_window_events before an action, the action that opens the fixture's modal, get_window_events to notice it, respond_to_dialog, wait_for_window until it is gone |
+| `form_fill_observe_changes` | form_fill_direct with `observe: "changes"` on the two acts: their `changes` show the value changed and the check box on, in place of the wait (3 calls) |
+| `run_steps_then_state` | The form's steps without the wait in one run_steps call, then get_desktop_state of the window (2 calls) |
+| `run_steps_observe` | The same run with `observe: "changes"`: its `changes` show the check box on (1 call) |
+| `dialog_observe_changes` | dialog_notice_and_answer with the modal taken from the action's `changes` (`foreground` or `popupsOpened`) in place of the journal: the action, respond_to_dialog, wait_for_window until it is gone (3 calls) |
 | `layout_round_trip` | save_layout of the fixture (into the harness's own layouts folder), set_window_bounds elsewhere, apply_layout, and get_window_info to check the frame is back |
 | `calculator_add` | launch_application of Calculator, element_action invoke on 1, 2, +, 3, 0, =, read_element_text of the display (42). It refuses to start while a Calculator runs, and ends the one it started by its process ID; the E2E guard lets UI Automation act on CalculatorApp's elements only for this scenario (`uiaActionProcesses`) |
 

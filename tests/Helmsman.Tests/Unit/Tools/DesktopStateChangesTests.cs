@@ -1,0 +1,437 @@
+using Helmsman.Tools;
+
+namespace Helmsman.Tests.Unit.Tools;
+
+/// <summary>
+/// observe 'changes': two of get_desktop_state's reads compared into lines added, removed and changed (matched by ref), the
+/// window's title, the window in front, the popups and the focus; a line that only moved is counted, not listed.
+/// </summary>
+public class DesktopStateChangesTests
+{
+    private const long Window = 0x1A0B2C;
+    private static readonly DesktopWindow Notepad = new(Window, "notes.txt - Notepad", "notepad", 4242);
+
+    private const string Form =
+        "w1e1 Window 'Form' @0,0 800x600\n" +
+        "  w1e2 Edit 'Name' aid=name @10,10 200x20\n" +
+        "  w1e3 Button 'Save' aid=save @10,40 80x24 [disabled]\n" +
+        "  w1e4 CheckBox 'Remember' @10,70 80x20";
+
+    [Fact]
+    public void Compare_SameReads_IsUnchanged()
+    {
+        var changes = DesktopStateChanges.Compare(State(Form), State(Form), beforeWindowGone: false);
+
+        Assert.False(changes.Changed);
+        Assert.Equal(Window, changes.WindowHandle);
+        Assert.Null(changes.Added);
+        Assert.Null(changes.Removed);
+        Assert.Null(changes.Updated);
+        Assert.Null(changes.Moved);
+        Assert.Null(changes.Foreground);
+        Assert.Null(changes.Focus);
+        Assert.Null(changes.TitleWas);
+    }
+
+    [Fact]
+    public void Compare_LineOnlyMoved_IsCountedNotListed()
+    {
+        var after = Form.Replace("@10,40 80x24", "@12,44 90x24", StringComparison.Ordinal);
+
+        var changes = DesktopStateChanges.Compare(State(Form), State(after), beforeWindowGone: false);
+
+        Assert.False(changes.Changed);
+        Assert.Equal(1, changes.Moved);
+        Assert.Null(changes.Updated);
+    }
+
+    [Fact]
+    public void Compare_EnabledAndRenamed_ListsTheNewLineAndWhatItWas()
+    {
+        var after = Form
+            .Replace("80x24 [disabled]", "80x24", StringComparison.Ordinal)
+            .Replace("'Remember'", "'Remember me'", StringComparison.Ordinal);
+
+        var changes = DesktopStateChanges.Compare(State(Form), State(after), beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal(
+            "w1e3 Button 'Save' aid=save (now enabled)\n" +
+            "w1e4 CheckBox 'Remember me' (was 'Remember')",
+            changes.Updated);
+    }
+
+    [Fact]
+    public void Compare_NewAndGoneLines_ListedWithoutIndentation_GoneWithoutBounds()
+    {
+        var after = "w1e1 Window 'Form' @0,0 800x600\n" +
+                    "  w1e2 Edit 'Name' aid=name @10,10 200x20\n" +
+                    "  w1e3 Button 'Save' aid=save @10,40 80x24 [disabled]\n" +
+                    "  w1e9 Text 'Saved' @10,100 80x20";
+
+        var changes = DesktopStateChanges.Compare(State(Form), State(after), beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("w1e9 Text 'Saved' @10,100 80x20", changes.Added);
+        Assert.Equal("w1e4 CheckBox 'Remember'", changes.Removed);
+        Assert.Null(changes.AddedMore);
+    }
+
+    [Fact]
+    public void Compare_ManyNewLines_CapsAndCountsTheRest()
+    {
+        var after = Form + string.Concat(Enumerable.Range(10, 40).Select(i => $"\n  w1e{i} ListItem 'Item {i}' @0,{i} 10x10"));
+        var gone = "w1e1 Window 'Form' @0,0 800x600";
+        var many = gone + string.Concat(Enumerable.Range(10, 15).Select(i => $"\n  w1e{i} ListItem 'Item {i}' @0,{i} 10x10"));
+
+        var added = DesktopStateChanges.Compare(State(Form), State(after), beforeWindowGone: false);
+        var removed = DesktopStateChanges.Compare(State(many), State(gone), beforeWindowGone: false);
+
+        Assert.Equal(DesktopStateChanges.MaxAdded, added.Added!.Split('\n').Length);
+        Assert.Equal(40 - DesktopStateChanges.MaxAdded, added.AddedMore);
+        Assert.Equal(DesktopStateChanges.MaxRemoved, removed.Removed!.Split('\n').Length);
+        Assert.Equal(15 - DesktopStateChanges.MaxRemoved, removed.RemovedMore);
+    }
+
+    [Fact]
+    public void Compare_LinesWithoutRef_MatchedByText()
+    {
+        var before = "w1e1 Window 'Form' @0,0 800x600\n  Text 'Hello' @1,1 5x5\n  Text 'Hello' @1,9 5x5";
+        var after = "w1e1 Window 'Form' @0,0 800x600\n  Text 'Hello' @1,2 5x5\n  Text 'Bye' @1,9 5x5";
+
+        var changes = DesktopStateChanges.Compare(State(before), State(after), beforeWindowGone: false);
+
+        Assert.Equal("Text 'Bye' @1,9 5x5", changes.Added);
+        Assert.Equal("Text 'Hello'", changes.Removed);
+    }
+
+    [Fact]
+    public void Compare_PopupOpened_AddsItsLinesUnderItsHeader_AndNamesIt()
+    {
+        var popup = new ActivePopup("w1e50", 0x9000, PopupKind.Menu, "Context", "#32768", 4242, "notepad", Window, null);
+        var after = "# popup 36864 Menu 'Context'\n  w1e51 MenuItem 'Copy' @5,5 50x20\n# window 1706796 'notes.txt - Notepad'\n" + Form;
+
+        var changes = DesktopStateChanges.Compare(State(Form), State(after) with { Popups = [popup] }, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("w1e50 36864 Menu 'Context'", changes.PopupsOpened);
+        Assert.Equal("# popup 36864 Menu 'Context'\nw1e51 MenuItem 'Copy' @5,5 50x20", changes.Added);
+    }
+
+    [Fact]
+    public void Compare_PopupClosed_ListsItsHandle()
+    {
+        var popup = new ActivePopup(null, 0x9000, PopupKind.Menu, null, "#32768", 4242, "notepad", Window, null);
+
+        var changes = DesktopStateChanges.Compare(State(Form) with { Popups = [popup] }, State(Form), beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal([0x9000L], changes.PopupsClosed);
+    }
+
+    [Fact]
+    public void Compare_FocusMoved_GivesTheFocusLine()
+    {
+        var before = State(Form) with { Focus = Focus("w1e2", "Edit", "Name", "name") };
+        var after = State(Form) with { Focus = Focus("w1e3", "Button", "Save", "save") };
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("w1e3 Button 'Save' aid=save", changes.Focus);
+        Assert.Null(changes.FocusValueChanged);
+    }
+
+    [Fact]
+    public void Compare_FocusedValueChanged_SaysSoWithoutTheValue()
+    {
+        var before = State(Form) with { Focus = Focus("w1e2", "Edit", "Name", "name") with { ValueStamp = 1 } };
+        var after = State(Form) with { Focus = Focus("w1e2", "Edit", "Name", "name") with { ValueStamp = 2 } };
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.True(changes.FocusValueChanged);
+        Assert.Null(changes.Focus);
+    }
+
+    [Fact]
+    public void Compare_PasswordField_ValueNeverCompared()
+    {
+        var before = State(Form) with { Focus = Focus("w1e2", "Edit", "Pin", null, password: true) with { ValueStamp = 1 } };
+        var after = State(Form) with { Focus = Focus("w1e2", "Edit", "Pin", null, password: true) with { ValueStamp = 2 } };
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+
+        Assert.False(changes.Changed);
+        Assert.Null(changes.FocusValueChanged);
+    }
+
+    [Fact]
+    public void Compare_TitleAndForegroundChanged_AreReported()
+    {
+        var other = new DesktopWindow(0x4444, "Save As", "notepad", 4242);
+        var after = State(Form) with { WindowTitle = "*notes.txt - Notepad", Foreground = other };
+
+        var changes = DesktopStateChanges.Compare(State(Form), after, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("notes.txt - Notepad", changes.TitleWas);
+        Assert.Equal("*notes.txt - Notepad", changes.WindowTitle);
+        Assert.Equal(other, changes.Foreground);
+    }
+
+    [Fact]
+    public void Compare_AnotherWindowRead_ListsAllItsLinesAsAdded()
+    {
+        var dialog = new DesktopWindow(0x4444, "Saved", "notepad", 4242);
+        var after = State("w2e1 Window 'Saved' @0,0 100x100\n  w2e2 Button 'OK' @5,5 20x10") with
+        {
+            WindowHandle = 0x4444, WindowTitle = "Saved", Foreground = dialog
+        };
+
+        var changes = DesktopStateChanges.Compare(State(Form), after, beforeWindowGone: true);
+
+        Assert.True(changes.Changed);
+        Assert.True(changes.WindowClosed);
+        Assert.Equal(Window, changes.WindowWas);
+        Assert.Equal(0x4444, changes.WindowHandle);
+        Assert.Equal("w2e1 Window 'Saved' @0,0 100x100\nw2e2 Button 'OK' @5,5 20x10", changes.Added);
+    }
+
+    [Fact]
+    public void Compare_TruncatedRead_IsMarked()
+    {
+        var after = State(Form) with
+        {
+            Elements = new DesktopElements(Form, 4, true, UIElementTruncationReason.MaxElements, ElementSearchScope.Window)
+        };
+
+        Assert.True(DesktopStateChanges.Compare(State(Form), after, beforeWindowGone: false).Truncated);
+    }
+
+    // The acts below change no line of a plain read: only the stamps a comparison read carries tell them apart
+
+    [Fact]
+    public void Compare_ToggleOfAnUnfocusedCheckBox_IsUpdatedWithItsNewState()
+    {
+        var before = Stamped(Form, null, null, null, new ElementStamp(ToggleState: 0));
+        var after = Stamped(Form, null, null, null, new ElementStamp(ToggleState: 1));
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("w1e4 CheckBox 'Remember' (now on)", changes.Updated);
+    }
+
+    [Fact]
+    public void Compare_SpaceOrClickOnTheFocusedCheckBox_IsUpdated_ThoughTheFocusStayed()
+    {
+        var focus = Focus("w1e4", "CheckBox", "Remember", null);
+        var before = Stamped(Form, null, null, null, new ElementStamp(ToggleState: 1)) with { Focus = focus };
+        var after = Stamped(Form, null, null, null, new ElementStamp(ToggleState: 0)) with { Focus = focus };
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Null(changes.Focus);
+        Assert.Equal("w1e4 CheckBox 'Remember' (now off)", changes.Updated);
+    }
+
+    [Fact]
+    public void Compare_SelectOfAnItem_IsUpdated()
+    {
+        const string list = "w1e1 List 'Size' @0,0 100x100\n  w1e2 ListItem 'Small' @0,0 100x20\n  w1e3 ListItem 'Large' @0,20 100x20";
+        var before = Stamped(list, null, new ElementStamp(IsSelected: true), new ElementStamp(IsSelected: false));
+        var after = Stamped(list, null, new ElementStamp(IsSelected: false), new ElementStamp(IsSelected: true));
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("w1e2 ListItem 'Small' (now unselected)\nw1e3 ListItem 'Large' (now selected)", changes.Updated);
+    }
+
+    [Fact]
+    public void Compare_SetValueOfAnUnfocusedEdit_SaysTheValueChanged_WithoutTheValue()
+    {
+        var before = Stamped(Form, null, new ElementStamp(ValueHash: 11), null, null);
+        var after = Stamped(Form, null, new ElementStamp(ValueHash: 12), null, null);
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("w1e2 Edit 'Name' aid=name (value changed)", changes.Updated);
+        Assert.Null(changes.FocusValueChanged);
+    }
+
+    [Fact]
+    public void Compare_SliderMoved_SaysTheValueChanged()
+    {
+        const string slider = "w1e1 Window 'Sound' @0,0 300x100\n  w1e4 Slider 'Volume' @10,10 200x20";
+        var before = Stamped(slider, null, new ElementStamp(RangeValue: 20));
+        var after = Stamped(slider, null, new ElementStamp(RangeValue: 35));
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("w1e4 Slider 'Volume' (value changed)", changes.Updated);
+    }
+
+    [Fact]
+    public void Compare_ExpandedTreeItem_IsUpdated()
+    {
+        const string tree = "w1e1 Tree 'Folders' @0,0 300x300\n  w1e2 TreeItem 'Documents' @0,0 300x20";
+        var before = Stamped(tree, null, new ElementStamp(ExpandCollapseState: 0));
+        var after = Stamped(tree, null, new ElementStamp(ExpandCollapseState: 1));
+
+        Assert.Equal("w1e2 TreeItem 'Documents' (now expanded)",
+            DesktopStateChanges.Compare(before, after, beforeWindowGone: false).Updated);
+    }
+
+    [Fact]
+    public void Compare_StampsOfOneReadOnly_AreNotCompared()
+    {
+        var before = Stamped(Form, null, null, null, new ElementStamp(ToggleState: 0));
+
+        var changes = DesktopStateChanges.Compare(before, State(Form), beforeWindowGone: false);
+
+        Assert.False(changes.Changed);
+        Assert.Null(changes.Updated);
+    }
+
+    [Fact]
+    public void Compare_ResultTextChanged_IsUpdatedWithWhatItWas()
+    {
+        const string calculator = "w1e1 Window 'Calculator' @0,0 300x400\n  w1e12 Text 'Display is 0' @0,0 300x50\n  w1e13 Button 'Equals' @0,350 75x50";
+        var after = calculator.Replace("Display is 0", "Display is 42", StringComparison.Ordinal);
+        var text = new ElementStamp(TextOnly: true);
+
+        var changes = DesktopStateChanges.Compare(Stamped(calculator, null, text, null), Stamped(after, null, text, null),
+            beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("w1e12 Text 'Display is 42' (was 'Display is 0')", changes.Updated);
+    }
+
+    [Fact]
+    public void Compare_TextsAddedOrRemoved_AreCountedNotListed()
+    {
+        const string before = "w1e1 Window 'Form' @0,0 800x600\n  w1e5 Text 'Ready' @0,580 100x20";
+        const string after = "w1e1 Window 'Form' @0,0 800x600\n  w1e6 Text 'Saved' @0,580 100x20\n  w1e7 Text 'at 10:02' @100,580 100x20\n" +
+                             "  w1e8 Button 'Undo' @200,580 60x20";
+        var text = new ElementStamp(TextOnly: true);
+
+        var changes = DesktopStateChanges.Compare(Stamped(before, null, text), Stamped(after, null, text, text, null),
+            beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("w1e8 Button 'Undo' @200,580 60x20", changes.Added);
+        Assert.Null(changes.Removed);
+        Assert.Equal(3, changes.TextsAddedOrRemoved);
+    }
+
+    [Fact]
+    public void Compare_OnlyATextAdded_IsAChange()
+    {
+        const string before = "w1e1 Window 'Form' @0,0 800x600";
+        const string after = "w1e1 Window 'Form' @0,0 800x600\n  w1e6 Text 'Saved' @0,580 100x20";
+
+        var changes = DesktopStateChanges.Compare(Stamped(before, null), Stamped(after, null, new ElementStamp(TextOnly: true)),
+            beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Null(changes.Added);
+        Assert.Equal(1, changes.TextsAddedOrRemoved);
+    }
+
+    [Fact]
+    public void Compare_ControlDisabled_IsUpdatedAsDisabled_NotRemoved()
+    {
+        var after = Form.Replace("200x20", "200x20 [disabled]", StringComparison.Ordinal);
+
+        var changes = DesktopStateChanges.Compare(State(Form), State(after), beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("w1e2 Edit 'Name' aid=name (now disabled)", changes.Updated);
+        Assert.Null(changes.Removed);
+    }
+
+    [Fact]
+    public void Compare_TruncatedReadWithNoDifference_IsNotFalse()
+    {
+        var truncated = State(Form) with
+        {
+            Elements = new DesktopElements(Form, 4, true, UIElementTruncationReason.MaxElements, ElementSearchScope.Window)
+        };
+
+        var changes = DesktopStateChanges.Compare(truncated, truncated, beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.True(changes.Truncated);
+    }
+
+    [Fact]
+    public void Compare_TruncatedReadAfter_DoesNotReportTheLinesPastItsCapRemoved()
+    {
+        const string shorter = "w1e1 Window 'Form' @0,0 800x600\n  w1e2 Edit 'Name' aid=name @10,10 200x20";
+        var after = State(shorter) with
+        {
+            Elements = new DesktopElements(shorter, 2, true, UIElementTruncationReason.MaxElements, ElementSearchScope.Window)
+        };
+
+        var changes = DesktopStateChanges.Compare(State(Form), after, beforeWindowGone: false);
+
+        Assert.Null(changes.Removed);
+        Assert.Null(changes.Changed);
+        Assert.True(changes.Truncated);
+    }
+
+    [Fact]
+    public void Compare_TruncatedReadBefore_DoesNotReportTheLinesPastItsCapAdded_ButStillTheUpdates()
+    {
+        const string shorter = "w1e1 Window 'Form' @0,0 800x600\n  w1e2 Edit 'Name' aid=name @10,10 200x20";
+        var before = State(shorter) with
+        {
+            Elements = new DesktopElements(shorter, 2, true, UIElementTruncationReason.MaxElements, ElementSearchScope.Window)
+        };
+        var after = Form.Replace("'Name'", "'Full name'", StringComparison.Ordinal);
+
+        var changes = DesktopStateChanges.Compare(before, State(after), beforeWindowGone: false);
+
+        Assert.Null(changes.Added);
+        Assert.True(changes.Changed);
+        Assert.Equal("w1e2 Edit 'Full name' aid=name (was 'Name')", changes.Updated);
+    }
+
+    [Fact]
+    public void Unusable_FailedErroredOrTimedOutRead_SaysWhy_ElseNull()
+    {
+        var failed = State(Form) with { Success = false, Error = "boom" };
+        var elements = State(Form) with { Errors = [new DesktopStateError("elements", "Timeout", "slow")] };
+        var timedOut = State(Form) with
+        {
+            Elements = new DesktopElements(Form, 4, true, UIElementTruncationReason.Timeout, ElementSearchScope.Window)
+        };
+        var screenshot = State(Form) with { Errors = [new DesktopStateError("screenshot", "Failed", "no")] };
+
+        Assert.Equal("boom", DesktopStateChanges.Unusable(failed));
+        Assert.Contains("elements", DesktopStateChanges.Unusable(elements), StringComparison.Ordinal);
+        Assert.NotNull(DesktopStateChanges.Unusable(timedOut));
+        Assert.Null(DesktopStateChanges.Unusable(screenshot));
+        Assert.Null(DesktopStateChanges.Unusable(State(Form)));
+    }
+
+    private static DesktopFocus Focus(string elementRef, string type, string name, string? automationId, bool password = false) =>
+        new(elementRef, type, name, automationId, null, Window, "notepad", password ? true : null);
+
+    /// <summary>A comparison read: <paramref name="text"/> with one stamp per element line.</summary>
+    private static DesktopState Stamped(string text, params ElementStamp?[] stamps)
+    {
+        var state = State(text);
+        return state with { Elements = state.Elements! with { Stamps = stamps } };
+    }
+
+    internal static DesktopState State(string text) =>
+        new(true, Window, Notepad.Title, Notepad, SessionLockState.Unlocked, null, null, new DesktopInputState(false), null, null,
+            null, new DesktopElements(text, text.Split('\n').Length, false, null, ElementSearchScope.Window), null, null, 9);
+}

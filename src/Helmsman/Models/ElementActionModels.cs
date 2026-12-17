@@ -276,7 +276,17 @@ public sealed record ElementActionResult(
     string? ErrorCode = null,
     double ElapsedMilliseconds = 0,
     IReadOnlyList<MenuPathStep>? Steps = null,
-    DesktopState? Observed = null);
+    DesktopState? Observed = null)
+{
+    /// <summary>
+    /// ElementNotFound by criteria: the window's nearest interactable, enabled, on-screen elements, at most 8, nearest first,
+    /// each as ref, control type and name, such as <c>w1e5 Button 'Save as'</c>; act on one by its ref. Null otherwise.
+    /// </summary>
+    public IReadOnlyList<string>? Candidates { get; init; }
+
+    /// <inheritdoc cref="ClickResult.Changes"/>
+    public ObservedChanges? Changes { get; init; }
+}
 
 /// <summary>What element_action is asked to do (roadmap M3.6); the tool builds it from its arguments.</summary>
 /// <param name="Ref">The element, as a ref (the tool resolves element criteria to one first).</param>

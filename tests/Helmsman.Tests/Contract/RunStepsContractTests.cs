@@ -470,4 +470,133 @@ public class RunStepsContractTests
              InputGateToolFilter.SelfGatedTools.Contains(tool)).Should().BeTrue("{0} is on a gate list the lease covers", tool);
         }
     }
+
+    [Theory]
+    [InlineData("state")]
+    [InlineData("changes")]
+    public async Task Observe_ReadsTheRunsWindowOnceAfterTheLastStep(string observe)
+    {
+        // Arrange
+        using var services = new ContractServices(ContractMode.Typical);
+        await using var server = await StartAsync(services);
+        var args = Run(FormFill);
+        args["observe"] = observe;
+
+        // Act
+        var result = await server.CallToolAsync("run_steps", args);
+
+        // Assert - changes also read the window once before the first step
+        result.IsError.Should().NotBe(true, Text(result));
+        var body = Body(result);
+        if (observe == "state")
+        {
+            body["observed"]!["windowHandle"]!.GetValue<long>().Should().Be(Notepad);
+            body.ContainsKey("changes").Should().BeFalse();
+        }
+        else
+        {
+            body["changes"]!["changed"]!.GetValue<bool>().Should().BeFalse("the mocked window does not change");
+            body.ContainsKey("observed").Should().BeFalse();
+        }
+
+        services.UiElements.Verify(u => u.GetUIElementsAsync((nint)Notepad, It.IsAny<int>(), It.IsAny<UIElementFilter?>(),
+            It.IsAny<IProgress<OperationProgress>?>(), It.IsAny<CancellationToken>()), Times.Exactly(observe == "state" ? 1 : 2));
+    }
+
+    [Fact]
+    public async Task Observe_LongerThanHalfTheResultsText_IsLeftOutWithAWarning_AndTheRunsResultStays()
+    {
+        // Arrange - a window of 300 buttons with long names, far more than the 12,000 characters the observation may take
+        using var services = new ContractServices(ContractMode.Typical);
+        var buttons = Enumerable.Range(1, 300)
+            .Select(i => new UIElementInfo($"A button with a long name, number {i}", "Button", $"button{i}", new BoundsDto(i, i, 80, 20),
+                true, false, Ref: $"w1e{i}"))
+            .ToList();
+        var root = new UIElementInfo("Untitled - Notepad", "Window", null, new BoundsDto(0, 0, 800, 600), true, false, buttons, Ref: "w1e0");
+        services.UiElements.Setup(u => u.GetUIElementsAsync(It.IsAny<nint>(), It.IsAny<int>(), It.IsAny<UIElementFilter?>(),
+                It.IsAny<IProgress<OperationProgress>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((nint handle, int depth, UIElementFilter? _, IProgress<OperationProgress>? _, CancellationToken _) =>
+                new UIElementResult(true, handle, "Untitled - Notepad", [root], 301, depth, 12.5, DepthReached: 1));
+        await using var server = await StartAsync(services);
+        var args = Run(FormFill);
+        args["observe"] = "state";
+
+        // Act
+        var result = await server.CallToolAsync("run_steps", args);
+
+        // Assert
+        result.IsError.Should().NotBe(true, Text(result));
+        var body = Body(result);
+        body.ContainsKey("observed").Should().BeFalse();
+        body["success"]!.GetValue<bool>().Should().BeTrue();
+        body["steps"]!.AsArray().Should().NotBeEmpty();
+        body["warning"]!.GetValue<string>().Should().Contain("observation was left out").And.Contain("12000");
+    }
+
+    [Fact]
+    public async Task Observe_AlsoFollowsAFailedStep()
+    {
+        // Arrange
+        using var services = new ContractServices(ContractMode.Typical);
+        services.Input.Setup(i => i.TypeTextAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<InputTarget>(), It.IsAny<bool>(),
+                It.IsAny<TextControlChars?>(), It.IsAny<TextInputMethod>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("boom"));
+        await using var server = await StartAsync(services);
+        var args = Run(FormFill);
+        args["observe"] = "changes";
+
+        // Act
+        var result = await server.CallToolAsync("run_steps", args);
+
+        // Assert
+        result.IsError.Should().BeTrue();
+        var body = Body(result);
+        body["stoppedBy"]!.GetValue<string>().Should().Be("stepFailed");
+        body["changes"]!["changed"]!.GetValue<bool>().Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ObserveScreenshot_TakesOneOfTheTwoImages()
+    {
+        // Arrange
+        using var services = new ContractServices(ContractMode.Typical);
+        await using var server = await StartAsync(services);
+        var args = Run("""
+            [
+              { "tool": "capture_window", "return": true },
+              { "tool": "capture_window", "return": true },
+              { "tool": "capture_window" }
+            ]
+            """);
+        args["observe"] = "screenshot";
+
+        // Act
+        var result = await server.CallToolAsync("run_steps", args);
+
+        // Assert - the last step's capture and the observation's; the steps' own text is still all there
+        result.IsError.Should().NotBe(true, Text(result));
+        result.Content.OfType<ImageContentBlock>().Should().HaveCount(StepRunner.MaxImages);
+        var body = Body(result);
+        body["observed"]!["screenshot"].Should().NotBeNull();
+        body["steps"]!.AsArray().Select(s => s!["result"] != null).Should().Equal(true, true, true);
+    }
+
+    [Fact]
+    public async Task Observe_ThatCannotBeHonoured_RefusesTheRun_NothingWasDone()
+    {
+        // Arrange - without get_desktop_state served there is no observation
+        using var services = new ContractServices(ContractMode.Typical);
+        var toolsets = ToolsetSelection.FromEnvironment(name => name == "HELMSMAN_EXCLUDE_TOOLS" ? "get_desktop_state" : null, Toolsets.Server);
+        await using var server = await StartAsync(services, toolsets);
+        var args = Run(FormFill);
+        args["observe"] = "state";
+
+        // Act
+        var result = await server.CallToolAsync("run_steps", args);
+
+        // Assert
+        result.IsError.Should().BeTrue();
+        Text(result).Should().Contain("Nothing was done");
+        services.ElementActions.Verify(a => a.ActAsync(It.IsAny<ElementActionRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
 }

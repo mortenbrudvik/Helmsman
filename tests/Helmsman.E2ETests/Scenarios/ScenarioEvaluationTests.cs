@@ -33,6 +33,27 @@ public class ScenarioEvaluationTests : IClassFixture<ScenarioReport>
     private static bool IsTrue(JsonObject body, string property) =>
         body[property] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
 
+    /// <summary>The text of a string property of <paramref name="body"/>, or empty when it is missing.</summary>
+    private static string TextOf(JsonNode? body, string property) =>
+        body?[property] is JsonValue value && value.TryGetValue<string>(out var text) ? text : string.Empty;
+
+    /// <summary>The form's steps without the closing wait: focus, the text and the check box.</summary>
+    private static readonly string FormSteps = $$"""
+        [
+          { "tool": "focus_window" },
+          { "tool": "element_action", "args": { "automationId": "{{FixtureContract.Ids.EditBox}}", "action": "set_value", "value": "{{Typed}}" } },
+          { "tool": "element_action", "args": { "automationId": "{{FixtureContract.Ids.CheckBox}}", "action": "toggle", "value": "on" } }
+        ]
+        """;
+
+    /// <summary>The fixture's own record that the form was filled: the text in the edit box and the check box on.</summary>
+    private static void AssertFormFilled(E2ESession e2e)
+    {
+        e2e.Fixture.WaitForEvent(FixtureContract.Events.TextChanged,
+            e => e.GetString("id") == FixtureContract.Ids.EditBox && e.GetString("text") == Typed);
+        e2e.Fixture.WaitForEvent(FixtureContract.Events.CheckedChanged, e => e.GetBoolean("isChecked") == true);
+    }
+
     [DesktopFact]
     public async Task FormFill_WithDirectCalls()
     {
@@ -95,6 +116,124 @@ public class ScenarioEvaluationTests : IClassFixture<ScenarioReport>
         // Assert
         measure.Success.Should().BeTrue(measure.Error);
         measure.Calls.Should().Be(1);
+    }
+
+    [DesktopFact]
+    public async Task FormFill_WithObserveChanges()
+    {
+        // Arrange
+        using var e2e = E2ESession.Start(DesktopTier.Input, _output);
+        await using var server = await e2e.Server.StartMcpServerAsync();
+        var main = e2e.Fixture.MainWindowHandle;
+
+        // Act - form_fill_direct's acts with observe "changes", whose result checks the outcome in place of the wait
+        var measure = await _report.RunAsync("form_fill_observe_changes", server, _output, async scenario =>
+        {
+            await scenario.CallAsync("focus_window", Window(main));
+            var typed = await scenario.CallAsync("element_action", new(Window(main))
+            {
+                ["automationId"] = FixtureContract.Ids.EditBox, ["action"] = "set_value", ["value"] = Typed, ["observe"] = "changes"
+            });
+            var toggled = await scenario.CallAsync("element_action", new(Window(main))
+            {
+                ["automationId"] = FixtureContract.Ids.CheckBox, ["action"] = "toggle", ["value"] = "on", ["observe"] = "changes"
+            });
+            var typedChanges = typed["changes"];
+            var valueSeen = IsTrue(typedChanges!.AsObject(), "focusValueChanged") ||
+                            TextOf(typedChanges, "updated").Contains("(value changed)", StringComparison.Ordinal);
+            var toggleSeen = TextOf(toggled["changes"], "updated").Contains("(now on)", StringComparison.Ordinal);
+            return IsTrue(typed, "success") && IsTrue(toggled, "success") && valueSeen && toggleSeen;
+        });
+
+        // Assert
+        measure.Success.Should().BeTrue(measure.Error);
+        measure.Calls.Should().Be(3);
+        AssertFormFilled(e2e);
+    }
+
+    [DesktopFact]
+    public async Task RunSteps_ThenGetDesktopState()
+    {
+        // Arrange
+        using var e2e = E2ESession.Start(DesktopTier.Input, _output);
+        await using var server = await e2e.Server.StartMcpServerAsync();
+        var main = e2e.Fixture.MainWindowHandle;
+
+        // Act - the form in one call, then a read of the window to see what it left
+        var measure = await _report.RunAsync("run_steps_then_state", server, _output, async scenario =>
+        {
+            var run = await scenario.CallAsync("run_steps", new()
+            {
+                ["window"] = Selector(main), ["steps"] = JsonSerializer.Deserialize<JsonElement>(FormSteps)
+            });
+            var state = await scenario.CallAsync("get_desktop_state", new() { ["window"] = Selector(main) });
+            return IsTrue(run, "success") && state["windowHandle"]?.GetValue<long>() == (long)main;
+        });
+
+        // Assert
+        measure.Success.Should().BeTrue(measure.Error);
+        measure.Calls.Should().Be(2);
+        AssertFormFilled(e2e);
+    }
+
+    [DesktopFact]
+    public async Task RunSteps_WithObserveChanges()
+    {
+        // Arrange
+        using var e2e = E2ESession.Start(DesktopTier.Input, _output);
+        await using var server = await e2e.Server.StartMcpServerAsync();
+        var main = e2e.Fixture.MainWindowHandle;
+
+        // Act - the same run, which returns what it changed in place of the read after it
+        var measure = await _report.RunAsync("run_steps_observe", server, _output, async scenario =>
+        {
+            var run = await scenario.CallAsync("run_steps", new()
+            {
+                ["window"] = Selector(main), ["steps"] = JsonSerializer.Deserialize<JsonElement>(FormSteps), ["observe"] = "changes"
+            });
+            var changes = run["changes"];
+            return IsTrue(run, "success") && changes is JsonObject found && IsTrue(found, "changed") &&
+                   TextOf(changes, "updated").Contains("(now on)", StringComparison.Ordinal);
+        });
+
+        // Assert
+        measure.Success.Should().BeTrue(measure.Error);
+        measure.Calls.Should().Be(1);
+        AssertFormFilled(e2e);
+    }
+
+    [DesktopFact]
+    public async Task ADialog_IsNoticedThroughObserveChanges_AnsweredAndGone()
+    {
+        // Arrange
+        using var e2e = E2ESession.Start(DesktopTier.Input, _output);
+        await using var server = await e2e.Server.StartMcpServerAsync();
+        var main = e2e.Fixture.MainWindowHandle;
+
+        // Act - dialog_notice_and_answer with the dialog taken from the action's changes in place of the journal's polling
+        var measure = await _report.RunAsync("dialog_observe_changes", server, _output, async scenario =>
+        {
+            var opened = await scenario.CallAsync("element_action", new(Window(main))
+            {
+                ["automationId"] = FixtureContract.Ids.OpenModalButton, ["action"] = "invoke", ["observe"] = "changes"
+            });
+            var changes = opened["changes"];
+            var noticed = TextOf(changes?["foreground"], "title").StartsWith(FixtureContract.ModalTitlePrefix, StringComparison.Ordinal) ||
+                          TextOf(changes, "popupsOpened").Contains(FixtureContract.ModalTitlePrefix, StringComparison.Ordinal);
+            var answered = await scenario.CallAsync("respond_to_dialog", new(Window(main)) { ["button"] = "Cancel" });
+            var gone = await scenario.CallAsync("wait_for_window", new()
+            {
+                ["window"] = new Dictionary<string, object?> { ["titleContains"] = FixtureContract.ModalTitlePrefix, ["processName"] = FixtureContract.ProcessName },
+                ["condition"] = "gone",
+                ["timeoutMs"] = 5000
+            });
+            return noticed && IsTrue(answered, "success") && IsTrue(gone, "satisfied");
+        });
+
+        // Assert
+        measure.Success.Should().BeTrue(measure.Error);
+        measure.Calls.Should().Be(3);
+        e2e.Fixture.WaitForEvent(FixtureContract.Events.ModalClosed, e => e.GetString("result") == "cancel");
     }
 
     [DesktopFact]

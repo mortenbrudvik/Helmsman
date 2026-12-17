@@ -46,6 +46,12 @@ public sealed record UiaElement(
     /// keeps, together with IsEnabled.
     /// </summary>
     public bool IsInteractable => IsKeyboardFocusable || (Patterns & UiaPatterns.Actions) != 0;
+
+    /// <summary>
+    /// The states observe 'changes' compares, read in the same call when the caller asked for them
+    /// (<see cref="IUiaTree.GetChildElements(IUiaNode, bool, CancellationToken)"/>); null otherwise.
+    /// </summary>
+    public ElementStamp? Stamp { get; init; }
 }
 
 /// <summary>A node read with its cached subtree (<see cref="IUiaTree.ReadSubtree"/>).</summary>

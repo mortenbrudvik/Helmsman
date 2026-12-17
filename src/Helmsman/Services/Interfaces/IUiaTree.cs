@@ -131,6 +131,15 @@ public interface IUiaTree
     IReadOnlyList<UiaElement> GetChildElements(IUiaNode node, CancellationToken cancellationToken);
 
     /// <summary>
+    /// <see cref="GetChildElements(IUiaNode, CancellationToken)"/>, and with <paramref name="withStamps"/> each element's
+    /// <see cref="UiaElement.Stamp"/> too, for observe 'changes': its Toggle, SelectionItem, ExpandCollapse and RangeValue
+    /// states and a hash of its value, never of a password field's. An engine that cannot read them returns the elements
+    /// without stamps, which is what this default does.
+    /// </summary>
+    IReadOnlyList<UiaElement> GetChildElements(IUiaNode node, bool withStamps, CancellationToken cancellationToken) =>
+        GetChildElements(node, cancellationToken);
+
+    /// <summary>
     /// The elements in <paramref name="scope"/> of <paramref name="root"/> in the control view that match
     /// <paramref name="condition"/>, in tree order, with their properties, searched in the provider's process in one
     /// call. Nothing limits its cost: every element in the scope is tested and every match read with all the walk's

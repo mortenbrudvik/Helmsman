@@ -1,4 +1,7 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -19,7 +22,14 @@ namespace Helmsman.Tools;
 public class StepSequenceTools
 {
     private readonly IWindowService _windows;
+    private readonly IDesktopStateService? _desktopState;
     private readonly StepRunner _runner;
+
+    /// <summary>
+    /// The most characters of JSON the run's observation takes of <see cref="StepRunner.MaxResultTextLength"/>, half of it, so
+    /// the failed and the last step's results keep the other half. A larger observation is left out with a warning.
+    /// </summary>
+    internal const int MaxObservationLength = StepRunner.MaxResultTextLength / 2;
 
     /// <param name="session">The user's pause, and the held input released at the end of a run.</param>
     /// <param name="windows">Resolves the run's window and reads what is in front.</param>
@@ -34,6 +44,29 @@ public class StepSequenceTools
         ITakeoverMonitor takeover, INativeKeyboardLayoutWrapper? keyboardLayout = null)
     {
         _windows = windows;
+        _desktopState = null;
+        _runner = new StepRunner(session, windows, elements, keyGuard, takeover, keyboardLayout: keyboardLayout);
+    }
+
+    /// <inheritdoc cref="StepSequenceTools(IInputSession, IWindowService, IElementRegistry, InputGuardOptions, ITakeoverMonitor, INativeKeyboardLayoutWrapper?)"/>
+    /// <param name="desktopState">
+    /// get_desktop_state's read, for observe; the server always registers it. Without it (null, or the 4.4.0 constructor) an
+    /// observe other than 'none' is refused as InvalidArguments.
+    /// </param>
+    /// <remarks>
+    /// The other constructor is 4.4.0's, kept for code built against it. The server creates the tool per call with
+    /// ActivatorUtilities.CreateInstance (ToolJson), which takes the constructor marked <see cref="ActivatorUtilitiesConstructorAttribute"/>:
+    /// this one. The container's own registration (AddSingleton) ignores the mark and takes the longest constructor it can
+    /// fill, which is also this one. keyboardLayout is marked optional (not last, so a call in C# still names it) so that a
+    /// container without the keyboard layout queries can still create the tool, as it could with 4.4.0's constructor.
+    /// </remarks>
+    [ActivatorUtilitiesConstructor]
+    public StepSequenceTools(IInputSession session, IWindowService windows, IElementRegistry elements, InputGuardOptions keyGuard,
+        ITakeoverMonitor takeover, [Optional, DefaultParameterValue(null)] INativeKeyboardLayoutWrapper? keyboardLayout,
+        IDesktopStateService? desktopState)
+    {
+        _windows = windows;
+        _desktopState = desktopState;
         _runner = new StepRunner(session, windows, elements, keyGuard, takeover, keyboardLayout: keyboardLayout);
     }
 
@@ -57,7 +90,9 @@ public class StepSequenceTools
                  "\"$steps.find.elements[0].ref\". Returns success, ran, total, stoppedBy, and steps (status ok, failed " +
                  "or skipped, errorCode, elapsedMs; result for a failed step, the last step and return: true, warnings " +
                  "for the others), with at " +
-                 "most 2 images. Each step is audited as its own call.")]
+                 "most 2 images. observe reads the window once after the last step that ran (also a failed one); an " +
+                 "observation longer than half the result's text limit is left out with a warning, and a screenshot is one of the " +
+                 "2 images. Each step is audited as its own call.")]
     [ToolResultPayload(typeof(RunStepsResult))]
     public async Task<CallToolResult> RunSteps(
         [Description("The run's window: a window selector, or {\"handle\": n}, resolved to exactly one window before the run; not {\"foreground\": true} alone")]
@@ -69,6 +104,8 @@ public class StepSequenceTools
         int maxDurationMs = StepRunner.DefaultMaxDurationMs,
         [Description("The pause between two steps, in milliseconds (default: 50, min: 0, max: 2000)")]
         int delayBetweenStepsMs = StepRunner.DefaultDelayBetweenStepsMs,
+        [Description("'state', 'screenshot' or 'changes' (since before the first step), as on the action tools (default: 'none')")]
+        ObserveMode observe = ObserveMode.None,
         IProgress<ProgressNotificationValue>? progress = null,
         CancellationToken cancellationToken = default)
     {
@@ -88,6 +125,8 @@ public class StepSequenceTools
                           "window: its handle, or processName, a title or className beside foreground.");
         }
 
+        ActionObservation.Check(_desktopState, observe, "Nothing was done.");
+
         var dispatcher = new McpStepDispatcher(context);
         var checkedSteps = _runner.Check(steps, dispatcher);
 
@@ -101,10 +140,27 @@ public class StepSequenceTools
                 $"{HostGuard.AncestorsUnknownNoteFor(target)} Nothing was done: name the window you mean to act on.");
         }
 
+        // observe 'changes' compares with a read just before the run; a failed read never stops the run
+        var before = await ActionObservation.BeforeAsync(observe, handle, _desktopState, cancellationToken,
+            TimeSpan.FromMilliseconds(maxDurationMs)).ConfigureAwait(false);
+        RunObservation? observation = null;
         var run = await _runner.RunAsync(handle, checkedSteps, dispatcher, TimeSpan.FromMilliseconds(maxDurationMs),
-            TimeSpan.FromMilliseconds(delayBetweenStepsMs), ToolProgress.ForServices(progress), cancellationToken).ConfigureAwait(false);
+            TimeSpan.FromMilliseconds(delayBetweenStepsMs), ToolProgress.ForServices(progress), cancellationToken,
+            observe == ObserveMode.None ? null : async ct =>
+            {
+                observation = await ObserveAsync(handle, observe, before, ct).ConfigureAwait(false);
+                return new StepRunReserve(observation.TextLength, observation.Image == null ? 0 : 1);
+            }).ConfigureAwait(false);
 
-        var result = ToolImages.Create(run.Result, image: null, isError: !run.Result.Success, ToolJson.SerializerOptions);
+        var shaped = observation == null
+            ? run.Result
+            : run.Result with
+            {
+                Observed = observation.Observed,
+                Changes = observation.Changes,
+                Warning = observation.Warning == null ? run.Result.Warning : $"{run.Result.Warning} {observation.Warning}".TrimStart()
+            };
+        var result = ToolImages.Create(shaped, observation?.Image, isError: !shaped.Success, ToolJson.SerializerOptions);
         if (run.Images.Count > 0)
         {
             result.Content = [.. run.Images, .. result.Content];
@@ -112,6 +168,41 @@ public class StepSequenceTools
 
         return result;
     }
+
+    /// <summary>
+    /// The observation after the run: of the run's window while it is still a window, else of the window in front. One that
+    /// fails or is longer than <see cref="MaxObservationLength"/> is left out with a warning; the run's result stays as it is.
+    /// </summary>
+    private async Task<RunObservation> ObserveAsync(nint window, ObserveMode observe, ObservationBaseline? before,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (observed, image) = await ActionObservation.ObserveAsync(new RunObservation(), window, refusedWindow: false, observe,
+                (o, state) => o with { Observed = state }, _desktopState, _windows, cancellationToken, before,
+                (o, changes) => o with { Changes = changes }).ConfigureAwait(false);
+            var length = (observed.Observed == null ? 0 : JsonSerializer.Serialize(observed.Observed, ToolJson.SerializerOptions).Length) +
+                         (observed.Changes == null ? 0 : JsonSerializer.Serialize(observed.Changes, ToolJson.SerializerOptions).Length);
+            return length <= MaxObservationLength
+                ? observed with { Image = image, TextLength = length }
+                : new RunObservation(Warning: $"The observation was left out: it was {length} characters, more than the " +
+                                              $"{MaxObservationLength} run_steps returns for it. Call get_desktop_state.");
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return new RunObservation(Warning: $"The observation after the run failed ({e.GetType().Name}).");
+        }
+    }
+
+    /// <summary>The run's observation, apart from its result until the steps' results are cut to the room it leaves.</summary>
+    private sealed record RunObservation(
+        DesktopState? Observed = null, ObservedChanges? Changes = null, EncodedImage? Image = null, int TextLength = 0,
+        string? Warning = null);
+
+    /// <summary>run_steps without observe, as 4.4.0 declared it, for code built against that version.</summary>
+    public Task<CallToolResult> RunSteps(WindowSelector window, RunStep[] steps, RequestContext<CallToolRequestParams> context,
+        int maxDurationMs, int delayBetweenStepsMs, IProgress<ProgressNotificationValue>? progress, CancellationToken cancellationToken) =>
+        RunSteps(window, steps, context, maxDurationMs, delayBetweenStepsMs, ObserveMode.None, progress, cancellationToken);
 
     private static ToolErrorException Invalid(string message) =>
         new(ToolErrorReporting.InvalidArgumentsErrorCode, message + " Nothing was done.");

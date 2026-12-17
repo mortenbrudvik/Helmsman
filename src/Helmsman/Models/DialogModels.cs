@@ -81,7 +81,11 @@ public sealed record DialogResponseResult(
     string? Error = null,
     string? ErrorCode = null,
     double ElapsedMilliseconds = 0,
-    DesktopState? Observed = null);
+    DesktopState? Observed = null)
+{
+    /// <inheritdoc cref="ClickResult.Changes"/>
+    public ObservedChanges? Changes { get; init; }
+}
 
 /// <summary>Whether file_dialog opens a file or saves one (roadmap M3.14).</summary>
 [ToolEnum(ToolErrorReporting.InvalidArgumentsErrorCode, "action")]

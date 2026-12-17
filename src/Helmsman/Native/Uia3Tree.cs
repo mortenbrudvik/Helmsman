@@ -379,6 +379,67 @@ public sealed class Uia3Tree : IUiaTree
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// With stamps the call caches the states and the password flag with the walk's properties. The values come from one more
+    /// call, made only when the level has an element with a value that is no password field: its condition leaves password
+    /// fields out, so UI Automation never reads their values, and only a hash of each value is kept.
+    /// </remarks>
+    public IReadOnlyList<UiaElement> GetChildElements(IUiaNode node, bool withStamps, CancellationToken cancellationToken)
+    {
+        if (!withStamps)
+        {
+            return GetChildElements(node, cancellationToken);
+        }
+
+        var element = Unwrap(node);
+        var client = Started();
+        cancellationToken.ThrowIfCancellationRequested();
+        return UiaComErrors.Run(() =>
+        {
+            var array = element.FindAllBuildCache(TreeScope.TreeScope_Children, client.ControlView, client.StampRequest);
+            var elements = new List<UiaElement>(array?.Length ?? 0);
+            var withValue = false;
+            for (var i = 0; i < (array?.Length ?? 0); i++)
+            {
+                var child = array!.GetElement(i);
+                var read = ToElement(child);
+                read = read with { Stamp = StampOf(child) };
+                withValue |= (read.Patterns & UiaPatterns.Value) != 0 && !CachedBool(child, UiaIds.IsPasswordProperty);
+                elements.Add(read);
+            }
+
+            if (!withValue)
+            {
+                return elements;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var values = element.FindAllBuildCache(TreeScope.TreeScope_Children, client.ValueCondition, client.ValueRequest);
+            var hashes = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (var i = 0; i < (values?.Length ?? 0); i++)
+            {
+                var valued = values!.GetElement(i);
+                if (valued.GetCachedPropertyValue(UiaIds.RuntimeIdProperty) is int[] { Length: > 0 } runtimeId &&
+                    valued.GetCachedPropertyValue(UiaIds.ValueValueProperty) is string value)
+                {
+                    hashes[string.Join('.', runtimeId)] = StringComparer.Ordinal.GetHashCode(value);
+                }
+            }
+
+            return elements.Select(e => e.RuntimeId is { Count: > 0 } id && hashes.TryGetValue(string.Join('.', id), out var hash)
+                ? e with { Stamp = e.Stamp! with { ValueHash = hash } }
+                : e).ToList();
+        });
+    }
+
+    /// <summary>The Toggle, SelectionItem, ExpandCollapse and RangeValue states the stamp request cached, each null when not served.</summary>
+    internal static ElementStamp StampOf(IUIAutomationElement element) => new(
+        ToggleState: CachedInt(element, UiaIds.ToggleToggleStateProperty),
+        IsSelected: element.GetCachedPropertyValue(UiaIds.SelectionItemIsSelectedProperty) as bool?,
+        ExpandCollapseState: CachedInt(element, UiaIds.ExpandCollapseExpandCollapseStateProperty),
+        RangeValue: element.GetCachedPropertyValue(UiaIds.RangeValueValueProperty) as double?);
+
+    /// <inheritdoc />
     public IReadOnlyList<UiaElement> FindAll(IUiaNode root, UiaScope scope, UiaCondition condition, CancellationToken cancellationToken)
     {
         var element = Unwrap(root);
@@ -852,7 +913,33 @@ public sealed class Uia3Tree : IUiaTree
                 UiaIds.LocalizedControlTypeProperty
             ]);
             PlaceholderRequest = Request(PlaceholderProperties);
+
+            // Made the first time a comparison read asks, so every other read costs what it did
+            _stampRequest = new Lazy<IUIAutomationCacheRequest>(() => Request(
+            [
+                .. walkProperties, UiaIds.IsPasswordProperty, UiaIds.ToggleToggleStateProperty,
+                UiaIds.SelectionItemIsSelectedProperty, UiaIds.ExpandCollapseExpandCollapseStateProperty,
+                UiaIds.RangeValueValueProperty
+            ]));
+            _valueRequest = new Lazy<IUIAutomationCacheRequest>(() => Request([UiaIds.RuntimeIdProperty, UiaIds.ValueValueProperty]));
+            _valueCondition = new Lazy<IUIAutomationCondition>(() => automation.CreateAndCondition(
+                automation.CreateAndCondition(ControlView,
+                    automation.CreatePropertyCondition(UiaIds.IsValuePatternAvailableProperty, true)),
+                automation.CreatePropertyCondition(UiaIds.IsPasswordProperty, false)));
         }
+
+        private readonly Lazy<IUIAutomationCacheRequest> _stampRequest;
+        private readonly Lazy<IUIAutomationCacheRequest> _valueRequest;
+        private readonly Lazy<IUIAutomationCondition> _valueCondition;
+
+        /// <summary>The walk's properties, the password flag and the states observe 'changes' compares.</summary>
+        public IUIAutomationCacheRequest StampRequest => _stampRequest.Value;
+
+        /// <summary>The runtime id and the Value pattern's value, for <see cref="ValueCondition"/>'s elements only.</summary>
+        public IUIAutomationCacheRequest ValueRequest => _valueRequest.Value;
+
+        /// <summary>The control view's elements with a Value pattern that are no password field.</summary>
+        public IUIAutomationCondition ValueCondition => _valueCondition.Value;
 
         public IUIAutomation2 Automation { get; }
 

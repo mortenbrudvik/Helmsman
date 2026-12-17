@@ -58,7 +58,35 @@ public record UIElementInfo(
             ? this
             : this with { AutomationId = automationId, Children = children ?? Children };
     }
+
+    /// <summary>
+    /// What observe 'changes' compares besides the line (its states, a hash of its value, whether it is a text that is not
+    /// interactable), set only by the walk of a comparison read (<see cref="UIElementFilter.ForComparison"/>); never
+    /// serialized.
+    /// </summary>
+    [JsonIgnore]
+    public ElementStamp? Stamp { get; init; }
 }
+
+/// <summary>
+/// What observe 'changes' compares of an element besides its line, read in the same call as the element and never
+/// serialized. A state is null when the element has no such pattern or its engine did not read it.
+/// </summary>
+/// <param name="TextOnly">True for a text (a Text or StatusBar element with a name) that is not interactable: it takes part
+/// in the comparison by ref and name only, and texts added or removed are counted, not listed.</param>
+/// <param name="ToggleState">The Toggle pattern's state: 0 off, 1 on, 2 indeterminate.</param>
+/// <param name="IsSelected">The SelectionItem pattern's IsSelected.</param>
+/// <param name="ExpandCollapseState">The ExpandCollapse pattern's state: 0 collapsed, 1 expanded, 2 partly expanded, 3 a leaf.</param>
+/// <param name="RangeValue">The RangeValue pattern's value.</param>
+/// <param name="ValueHash">A hash of the Value pattern's whole value as UI Automation returned it (the value itself is not
+/// kept); never set for a password field, whose value is never read.</param>
+public sealed record ElementStamp(
+    bool TextOnly = false,
+    int? ToggleState = null,
+    bool? IsSelected = null,
+    int? ExpandCollapseState = null,
+    double? RangeValue = null,
+    int? ValueHash = null);
 
 /// <summary>
 /// Result of a UI element retrieval operation.
@@ -203,7 +231,15 @@ public record UIElementFilter(
     TimeSpan? AccessibilityWarmupBudget = null,
     bool ActionableOnly = false,
     TimeSpan? StopGrace = null
-);
+)
+{
+    /// <summary>
+    /// observe 'changes': with <see cref="InteractableOnly"/>, also keep the interactable elements that are disabled and the
+    /// texts that are not interactable, and read each element's <see cref="ElementStamp"/> with it, so two reads can be
+    /// compared. Off for every other read, which then costs and returns what it always did.
+    /// </summary>
+    public bool ForComparison { get; init; }
+}
 
 /// <summary>
 /// Error codes for UI element operations.
@@ -372,6 +408,13 @@ public record UIElementDetails(
     [property: JsonPropertyOrder(-1)] string? Ref = null
 )
 {
+    /// <summary>
+    /// A hash of the whole value as UI Automation returned it, before <see cref="Value"/> was cut, so observe 'changes' can tell
+    /// an edit past the cut; null for a password field and when no value was read. Never serialized.
+    /// </summary>
+    [JsonIgnore]
+    public int? ValueHash { get; init; }
+
     /// <summary>This element with its AutomationId cut to <see cref="AppText.MaxLength"/> characters (roadmap M3.F31); itself when it needed none.</summary>
     public UIElementDetails Bounded() => AppText.Cut(AutomationId) is var id && id == AutomationId ? this : this with { AutomationId = id };
 }

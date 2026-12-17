@@ -96,6 +96,9 @@ public class DialogTools
             ? null
             : await ConfirmHostAsync(server, target, allowHostTarget,
                 new HostInput("respond_to_dialog", $"press the button {UserConfirmation.Quote(button)}"), cancellationToken).ConfigureAwait(false);
+        // A read changes nothing, so only a press is compared
+        var before = button == null ? null : await ActionObservation.BeforeAsync(observe, target == 0 ? null : target, _desktopState,
+            cancellationToken, timeout).ConfigureAwait(false);
         var result = await _dialogs.RespondAsync(new DialogResponseRequest(target, button, allowHostTarget, timeout) { ConfirmedHost = confirmed },
                 cancellationToken)
             .ConfigureAwait(false);
@@ -105,7 +108,7 @@ public class DialogTools
         // closed, the window in front, usually its owner, is what the agent sees next
         return await ActionObservation.ResultAsync(result, result.Success, result.DialogClosed == true ? 0 : result.DialogHandle,
             ActionObservation.RefusesWindow(result.ErrorCode), observe, (answered, observed) => answered with { Observed = observed },
-            _desktopState, _windowService, cancellationToken).ConfigureAwait(false);
+            _desktopState, _windowService, cancellationToken, ActionObservation.Attempted(before, result.ErrorCode), (answered, changes) => answered with { Changes = changes }).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "file_dialog", Title = "Complete File Dialog", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]

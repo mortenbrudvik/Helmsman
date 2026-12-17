@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -16,6 +17,15 @@ public partial class ElementActionTools
     private const int MinTimeoutMs = 1000;
     private const int MaxTimeoutMs = 30000;
     private const int DefaultTimeoutMs = 5000;
+
+    /// <summary>The least time left in the call for ElementNotFound's candidates to be looked for.</summary>
+    private static readonly TimeSpan MinCandidatesTime = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>The most elements each of the two reads for ElementNotFound's candidates returns (the element search's own limit).</summary>
+    private const int CandidatesRead = 100;
+
+    /// <summary>The most time the look for ElementNotFound's candidates takes.</summary>
+    private static readonly TimeSpan MaxCandidatesTime = TimeSpan.FromSeconds(2);
 
     private readonly IElementActionService _actions;
     private readonly IElementSearchService _search;
@@ -67,7 +77,7 @@ public partial class ElementActionTools
                  "agent's own host window (TargetIsAgentHost), elevated apps (TargetElevated), a window a modal dialog blocks " +
                  "(BlockedByModal), and while input is paused (PausedByUser: stop and ask the user, never try to resume). " +
                  "observe 'state' adds get_desktop_state's observation of the window after the action (observed), 'screenshot' " +
-                 "also a capture of it as image content.")]
+                 "also a capture of it as image content, 'changes' only what changed (changes).")]
     [ToolResultPayload(typeof(ElementActionResult))]
     public async Task<CallToolResult> ElementAction(
         [Description("What to do; the tool description says what each action does.")]
@@ -126,7 +136,7 @@ public partial class ElementActionTools
         [Description("What to return about the desktop after the action: 'none' (default), 'state' (get_desktop_state's default " +
                      "observation of the element's window, or of the window in front once that closed, as observed; needs " +
                      "get_desktop_state to be served) or 'screenshot' (as state, plus a capture of that window as image content with " +
-                     "a captureId; needs capture_window to be served too).")]
+                     "a captureId; needs capture_window to be served too) or 'changes' (only what the action changed, as changes; changed false: no element, name, state or value differs).")]
         ObserveMode observe = ObserveMode.None,
         McpServer? server = null,
         CancellationToken cancellationToken = default)
@@ -192,9 +202,11 @@ public partial class ElementActionTools
             var normalized = ElementRefs.Require(@ref, "ref", "Nothing was done.");
             var lookup = _registry.Lookup(normalized);
             NoteWindow(lookup.WindowHandle);
+            ObservationBaseline? before = null;
             if (lookup.Success)
             {
                 confirmedHost = await ConfirmAsync(lookup.WindowHandle, Element(lookup)).ConfigureAwait(false);
+                before = await ActionObservation.BeforeAsync(observe, lookup.WindowHandle, _desktopState, cancellationToken, timeout).ConfigureAwait(false);
             }
 
             if (action == ElementActionKind.MenuPath)
@@ -204,11 +216,11 @@ public partial class ElementActionTools
                     ? await MenuPathAsync(lookup.WindowHandle, normalized, value, allowHostTarget, confirmedHost, timeout, scope: null, cancellationToken)
                         .ConfigureAwait(false)
                     : new ElementActionResult(false, "menu_path", normalized, Error: lookup.Error, ErrorCode: lookup.ErrorCode.ToString()),
-                    observe, cancellationToken).ConfigureAwait(false);
+                    observe, cancellationToken, before).ConfigureAwait(false);
             }
 
             return await ObserveAsync(await _actions.ActAsync(RequestFor(normalized), cancellationToken).ConfigureAwait(false),
-                observe, cancellationToken).ConfigureAwait(false);
+                observe, cancellationToken, before).ConfigureAwait(false);
         }
 
         var menuFromWindow = action == ElementActionKind.MenuPath && !hasCriteria && (handle != null || window != null);
@@ -232,10 +244,11 @@ public partial class ElementActionTools
             var menuWindow = WindowTargeting.Require(_windowService, handle, window);
             NoteWindow(menuWindow);
             confirmedHost = await ConfirmAsync(menuWindow, element: null).ConfigureAwait(false);
+            var menuBefore = await ActionObservation.BeforeAsync(observe, menuWindow, _desktopState, cancellationToken, timeout).ConfigureAwait(false);
             return await ObserveAsync(
                 await MenuPathAsync(menuWindow, startRef: null, value, allowHostTarget, confirmedHost, timeout, scope, cancellationToken)
                     .ConfigureAwait(false),
-                observe, cancellationToken).ConfigureAwait(false);
+                observe, cancellationToken, menuBefore).ConfigureAwait(false);
         }
 
         if (nameMatch == ElementNameMatch.Regex && !string.IsNullOrEmpty(name) &&
@@ -278,15 +291,22 @@ public partial class ElementActionTools
         {
             NoteWindow(windowHandle);
             confirmedHost = await ConfirmAsync(windowHandle, element: null).ConfigureAwait(false);
+            var listBefore = await ActionObservation.BeforeAsync(observe, windowHandle, _desktopState, cancellationToken,
+                timeout - stopwatch.Elapsed).ConfigureAwait(false);
             return await ObserveAsync(
                 await RealizeByScrollingAsync(query, RequestFor, timeout, allowHostTarget, confirmedHost, Math.Min(maxScrolls, MaxScrollsLimit), scrollListRef,
                         stopwatch, found.Failure, cancellationToken)
                     .ConfigureAwait(false),
-                observe, cancellationToken).ConfigureAwait(false);
+                observe, cancellationToken, listBefore).ConfigureAwait(false);
         }
 
         if (found.Failure is { } failure)
         {
+            if (failure.ErrorCode == nameof(UIElementErrorCode.ElementNotFound))
+            {
+                failure = await WithCandidatesAsync(failure, query, timeout - stopwatch.Elapsed, cancellationToken).ConfigureAwait(false);
+            }
+
             return await ObserveAsync(failure, observe, cancellationToken).ConfigureAwait(false);
         }
 
@@ -296,6 +316,8 @@ public partial class ElementActionTools
         var foundLookup = _registry.Lookup(found.Ref!);
         var foundWindow = foundLookup.WindowHandle != nint.Zero ? foundLookup.WindowHandle : windowHandle;
         confirmedHost = await ConfirmAsync(foundWindow, Element(foundLookup)).ConfigureAwait(false);
+        var foundBefore = await ActionObservation.BeforeAsync(observe, foundWindow, _desktopState, cancellationToken,
+            timeout - stopwatch.Elapsed).ConfigureAwait(false);
         if (action == ElementActionKind.MenuPath)
         {
             // The element the criteria found holds the path's first item (a menu bar, an open menu), in its own window
@@ -303,11 +325,66 @@ public partial class ElementActionTools
                 await MenuPathAsync(foundWindow, found.Ref, value, allowHostTarget, confirmedHost, timeout,
                         scope: null, cancellationToken)
                     .ConfigureAwait(false),
-                observe, cancellationToken).ConfigureAwait(false);
+                observe, cancellationToken, foundBefore).ConfigureAwait(false);
         }
 
         return await ObserveAsync(await _actions.ActAsync(RequestFor(found.Ref!), cancellationToken).ConfigureAwait(false),
-            observe, cancellationToken).ConfigureAwait(false);
+            observe, cancellationToken, foundBefore).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// ElementNotFound with the window's nearest interactable elements as candidates (<see cref="ElementCandidates"/>), read
+    /// by the element search under the target policy within the time the call has left; with too little left, a warning says
+    /// that they were skipped. Nothing is acted on either way.
+    /// </summary>
+    private async Task<ElementActionResult> WithCandidatesAsync(
+        ElementActionResult notFound, ElementQuery query, TimeSpan left, CancellationToken cancellationToken)
+    {
+        if (left < MinCandidatesTime)
+        {
+            return notFound with { Warnings = [.. notFound.Warnings ?? [], "No candidates: the call had no time left to look for them."] };
+        }
+
+        // Two reads within one bound: the elements whose name has a word of the name asked for, anywhere in the window, and
+        // the window's elements in tree order, for names that are alike without sharing a word
+        var bound = Stopwatch.StartNew();
+        var limit = left < MaxCandidatesTime ? left : MaxCandidatesTime;
+        var byWords = ElementCandidates.WordsPattern(query.Name);
+        var reads = byWords == null
+            ? new[] { (Name: (string?)null, Types: string.IsNullOrEmpty(query.AutomationId) ? query.ControlTypes : null) }
+            : [(byWords, null), (null, null)];
+        var elements = new List<FoundElement>();
+        foreach (var (name, types) in reads)
+        {
+            var rest = limit - bound.Elapsed;
+            if (rest < MinCandidatesTime / 2)
+            {
+                break;
+            }
+
+            try
+            {
+                var read = await _search.FindAsync(new ElementQuery(query.WindowHandle, Name: name,
+                    NameMatch: name == null ? ElementNameMatch.Exact : ElementNameMatch.Regex, ControlTypes: types,
+                    VisibleOnly: true, EnabledOnly: true, MaxResults: CandidatesRead, Detail: ElementDetail.Minimal,
+                    Timeout: rest, Scope: query.Scope), cancellationToken).ConfigureAwait(false);
+                if (read is { Success: true, Elements: { } found })
+                {
+                    elements.AddRange(found);
+                }
+            }
+            catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                // A read that failed lists nothing; the other read's elements are still ranked
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var candidates = ElementCandidates.Rank(elements, !string.IsNullOrEmpty(query.Name) ? query.Name : query.AutomationId,
+            query.ControlTypes);
+        return candidates.Count == 0
+            ? notFound
+            : notFound with { Error = $"{notFound.Error} Candidates lists the nearest interactable elements.", Candidates = candidates };
     }
 
     /// <summary>Why observe cannot be honoured (checked before anything is done), or null (<see cref="ActionObservation.Error"/>).</summary>
@@ -315,11 +392,14 @@ public partial class ElementActionTools
 
     /// <summary>
     /// The tool result: the action's result, with observe (roadmap M3.12) get_desktop_state's observation of the element's window
-    /// (of the window in front once that closed) after the action, and with 'screenshot' its capture as image content first.
+    /// (of the window in front once that closed) after the action, and with 'screenshot' its capture as image content first;
+    /// with 'changes' what changed since <paramref name="before"/>, the read just before the action (none: nothing was done).
     /// </summary>
-    private Task<CallToolResult> ObserveAsync(ElementActionResult result, ObserveMode observe, CancellationToken cancellationToken) =>
+    private Task<CallToolResult> ObserveAsync(ElementActionResult result, ObserveMode observe, CancellationToken cancellationToken,
+        ObservationBaseline? before = null) =>
         ActionObservation.ResultAsync(result, result.Success, result.WindowHandle, ActionObservation.RefusesWindow(result.ErrorCode), observe,
-            (acted, observed) => acted with { Observed = observed }, _desktopState, _windowService, cancellationToken);
+            (acted, observed) => acted with { Observed = observed }, _desktopState, _windowService, cancellationToken,
+            ActionObservation.Attempted(before, result.ErrorCode), (acted, changes) => acted with { Changes = changes });
 
     /// <summary>
     /// menu_path (roadmap M3.5): the path's items (<paramref name="path"/>, the value argument), each acted on through
