@@ -67,10 +67,14 @@ public class ActionObserveChangesToolTests
 
     private DialogTools CreateDialogSut() => new(_dialogs.Object, Mock.Of<IFileDialogService>(), Permissive.HostConfirmation, _windows.Object, _desktopState.Object);
 
+    /// <summary>A comparison read of <paramref name="window"/>: every element line with a stamp whose states were read.</summary>
     private static DesktopState State(nint window, string text, DesktopWindow? foreground = null) =>
         new(true, window, "notes.txt - Notepad", foreground ?? NotepadInFront, SessionLockState.Unlocked, null, null,
             new DesktopInputState(false), null, null, null,
-            new DesktopElements(text, text.Split('\n').Length, false, null, ElementSearchScope.Window), null, null, 9);
+            new DesktopElements(text, text.Split('\n').Length, false, null, ElementSearchScope.Window)
+            {
+                Stamps = text.Split('\n').Select(_ => (ElementStamp?)new ElementStamp()).ToList()
+            }, null, null, 9);
 
     [Fact]
     public async Task MouseClick_ReadsBeforeAndAfter_AndReturnsOnlyWhatChanged()
@@ -97,6 +101,68 @@ public class ActionObserveChangesToolTests
         var result = await CreateInputSut().TypeText("x", windowHandle: Notepad, observe: ObserveMode.Changes);
 
         result.Payload<TypeTextResult>().Changes!.Changed.Should().BeFalse();
+        result.Payload<TypeTextResult>().Changes!.Warning.Should().BeNull();
+        // false is said only after a second look, a moment later, also finds nothing changed
+        _order.Should().Equal($"read {Notepad}", "type", $"read {Notepad}", $"read {Notepad}");
+    }
+
+    [Fact]
+    public async Task ALateChange_IsSeenByTheSecondLook()
+    {
+        _reads.Enqueue(r => State(r.Window ?? InFront, Before));
+        _reads.Enqueue(r => State(r.Window ?? InFront, Before));
+
+        var result = await CreateInputSut().MouseClick(100, 200, windowHandle: Notepad, observe: ObserveMode.Changes);
+
+        _order.Should().Equal($"read {Notepad}", "click", $"read {Notepad}", $"read {Notepad}");
+        var changes = result.Payload<ClickResult>().Changes!;
+        changes.Changed.Should().BeTrue();
+        changes.Added.Should().Be("w1e3 Text 'Saved' @10,80 80x20");
+    }
+
+    [Fact]
+    public async Task ASecondLookThatFails_IsUnknownNotUnchanged()
+    {
+        _reads.Enqueue(r => State(r.Window ?? InFront, After));
+        _reads.Enqueue(r => State(r.Window ?? InFront, After));
+        _reads.Enqueue(_ => throw new TimeoutException());
+
+        var result = await CreateInputSut().TypeText("x", windowHandle: Notepad, observe: ObserveMode.Changes);
+
+        var changes = result.Payload<TypeTextResult>().Changes!;
+        changes.Changed.Should().BeNull();
+        changes.Warning.Should().Contain("second look");
+    }
+
+    [Fact]
+    public async Task NoTimeLeftToLookAgain_IsUnknownNotUnchanged()
+    {
+        var before = await ActionObservation.BeforeAsync(ObserveMode.Changes, Notepad, _desktopState.Object, CancellationToken.None,
+            remaining: TimeSpan.FromMilliseconds(150));
+
+        var result = await ActionObservation.ResultAsync(new TypeTextResult(true, 1, 1), true, Notepad, false, ObserveMode.Changes,
+            (r, s) => r with { Observed = s }, _desktopState.Object, _windows.Object, CancellationToken.None, before,
+            (r, c) => r with { Changes = c });
+
+        var changes = result.Payload<TypeTextResult>().Changes!;
+        changes.Changed.Should().BeNull();
+        changes.Warning.Should().Contain("no time left");
+        _requests.Should().HaveCount(2, "the second look is not made without time for it");
+    }
+
+    [Fact]
+    public async Task TheSecondLook_GetsOnlyTheTimeTheCallHasLeft()
+    {
+        var before = await ActionObservation.BeforeAsync(ObserveMode.Changes, Notepad, _desktopState.Object, CancellationToken.None,
+            remaining: TimeSpan.FromMilliseconds(1000));
+
+        var result = await ActionObservation.ResultAsync(new TypeTextResult(true, 1, 1), true, Notepad, false, ObserveMode.Changes,
+            (r, s) => r with { Observed = s }, _desktopState.Object, _windows.Object, CancellationToken.None, before,
+            (r, c) => r with { Changes = c });
+
+        result.Payload<TypeTextResult>().Changes!.Changed.Should().BeFalse();
+        _requests.Should().HaveCount(3);
+        _requests[2].Timeout.Should().BeLessThan(TimeSpan.FromMilliseconds(1000));
     }
 
     [Fact]
@@ -108,8 +174,9 @@ public class ActionObserveChangesToolTests
         var press = await tools.PressKeys(KeyList.Of("enter"), windowHandle: Notepad, observe: ObserveMode.Changes);
         var drag = await tools.Drag(1, 2, 3, 4, windowHandle: Notepad, observe: ObserveMode.Changes);
 
-        _order.Should().Equal($"read {Notepad}", "keys", $"read {Notepad}", $"read {Notepad}", "press", $"read {Notepad}",
-            $"read {Notepad}", "drag", $"read {Notepad}");
+        // Nothing changes here, so each comparison looks a second time before it says so
+        _order.Should().Equal($"read {Notepad}", "keys", $"read {Notepad}", $"read {Notepad}", $"read {Notepad}", "press",
+            $"read {Notepad}", $"read {Notepad}", $"read {Notepad}", "drag", $"read {Notepad}", $"read {Notepad}");
         keys.Payload<SendKeysResult>().Changes.Should().NotBeNull();
         press.Payload<SendKeysResult>().Changes.Should().NotBeNull();
         drag.Payload<DragResult>().Changes.Should().NotBeNull();

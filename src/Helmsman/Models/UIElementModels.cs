@@ -80,13 +80,17 @@ public record UIElementInfo(
 /// <param name="RangeValue">The RangeValue pattern's value.</param>
 /// <param name="ValueHash">A hash of the Value pattern's whole value as UI Automation returned it (the value itself is not
 /// kept); never set for a password field, whose value is never read.</param>
+/// <param name="StatesRead">False when the element may have a state or a value this stamp does not hold: its level was read
+/// one element at a time, it was read on its own, or it is a password field. A comparison that finds nothing changed then
+/// cannot say so.</param>
 public sealed record ElementStamp(
     bool TextOnly = false,
     int? ToggleState = null,
     bool? IsSelected = null,
     int? ExpandCollapseState = null,
     double? RangeValue = null,
-    int? ValueHash = null);
+    int? ValueHash = null,
+    bool StatesRead = true);
 
 /// <summary>
 /// Result of a UI element retrieval operation.

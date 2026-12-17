@@ -63,17 +63,27 @@ public static partial class DesktopStateChanges
         var opened = afterPopups.Where(p => beforePopups.All(b => b.Handle != p.Handle)).Select(PopupLine).ToList();
         var closed = beforePopups.Where(b => afterPopups.All(p => p.Handle != b.Handle)).Select(b => b.Handle).ToList();
 
+        // What the reads cannot show: a password's value is never read, and a value read in one of them only is no change
         string? focus = null;
         bool? valueChanged = null;
+        string? unseen = null;
         if (after.Focus is { } now)
         {
             if (before.Focus is not { } was || !SameElement(was, now))
             {
                 focus = FocusLine(now);
             }
-            else if (now.IsPassword != true && now.ValueStamp != was.ValueStamp)
+            else if (now.IsPassword == true || was.IsPassword == true)
             {
-                valueChanged = true;
+                unseen = PasswordUnseen;
+            }
+            else if (now.ValueStamp is { } nowValue && was.ValueStamp is { } wasValue)
+            {
+                valueChanged = nowValue != wasValue ? true : null;
+            }
+            else if (now.ValueStamp != was.ValueStamp)
+            {
+                unseen = StatesUnseen;
             }
         }
 
@@ -91,6 +101,7 @@ public static partial class DesktopStateChanges
             Truncated: truncated,
             Errors: errors);
 
+        var beforeLines = Parse(before.Elements);
         var afterLines = Parse(after.Elements);
         if (after.WindowHandle != before.WindowHandle)
         {
@@ -108,7 +119,7 @@ public static partial class DesktopStateChanges
             };
         }
 
-        var (added, removed, updated, moved) = Diff(Parse(before.Elements), afterLines);
+        var (added, removed, updated, moved) = Diff(beforeLines, afterLines);
 
         // A line missing from a truncated read may lie past its cap: it is not reported gone (or new) for that
         if (after.Elements?.Truncated == true)
@@ -146,9 +157,26 @@ public static partial class DesktopStateChanges
         var changed = foreground != null || opened.Count > 0 || closed.Count > 0 || focus != null || valueChanged == true ||
                       titleWas != null || added.Count > 0 || removed.Count > 0 || updated.Count > 0 || textCount > 0;
 
-        // A truncated read in which nothing differs may still hide a change past its cap: unknown, not unchanged
-        return changes with { Changed = changed ? true : truncated == true ? null : false };
+        if (changed)
+        {
+            return changes with { Changed = true };
+        }
+
+        // A truncated read in which nothing differs may still hide a change past its cap, and a line whose states one of the
+        // reads did not hold a toggle or a value that changed: unknown, not unchanged
+        unseen ??= beforeLines.Concat(afterLines).Any(l => l.Stamp is not { StatesRead: true }) ? StatesUnseen : null;
+        return truncated == true ? changes with { Changed = null }
+            : unseen != null ? changes with { Changed = null, Warning = unseen }
+            : changes;
     }
+
+    /// <summary>Why nothing differing does not mean that nothing changed: the focused element is a password field.</summary>
+    private const string PasswordUnseen =
+        "changed is null: nothing differs, but the focus is in a password field, whose value is never read.";
+
+    /// <summary>Why nothing differing does not mean that nothing changed: some states or values were not read.</summary>
+    private const string StatesUnseen =
+        "changed is null: nothing differs, but some elements' states or values were not read (a password field's never are).";
 
     /// <summary>The lines new, gone and changed, and how many only moved.</summary>
     private static (List<Line> Added, List<Line> Removed, List<Line> Updated, int Moved) Diff(List<Line> before, List<Line> after)

@@ -547,7 +547,9 @@ public class ElementActionToolTests
         var byRef = await sut.ElementAction(ElementActionKind.Invoke, @ref: "w1e7", observe: ObserveMode.Changes);
         var byCriteria = await sut.ElementAction(ElementActionKind.Invoke, handle: Handle, name: "Save", observe: ObserveMode.Changes);
 
-        order.Should().Equal($"read {Handle}", "act", $"read {Handle}", $"read {Handle}", "act", $"read {Handle}");
+        // Nothing changes, so each comparison looks a second time before it says so
+        order.Should().Equal($"read {Handle}", "act", $"read {Handle}", $"read {Handle}", $"read {Handle}", "act", $"read {Handle}",
+            $"read {Handle}");
         byRef.Payload<ElementActionResult>().Changes!.Changed.Should().BeFalse();
         byCriteria.Payload<ElementActionResult>().Observed.Should().BeNull();
     }

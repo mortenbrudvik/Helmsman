@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using ModelContextProtocol.Protocol;
 using Helmsman.Infrastructure;
 using Helmsman.Models;
@@ -56,8 +57,14 @@ public static class ActionObservation
     /// <summary>The longest wait for the read before the action, which delays the action: a hung window must not hold it up.</summary>
     public static readonly TimeSpan BeforeReadDeadline = TimeSpan.FromMilliseconds(1500);
 
-    /// <summary>Less time than this left for the call: the read before the action is not made.</summary>
+    /// <summary>Less time than this left for the call: the read before the action (or the second look after it) is not made.</summary>
     private static readonly TimeSpan MinBeforeRead = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>
+    /// How long a comparison that found nothing changed waits before it looks a second time: an app that answers an act a
+    /// moment later (a dialog that opens, a label that updates) is seen then, not reported as unchanged.
+    /// </summary>
+    private static readonly TimeSpan SecondLookDelay = TimeSpan.FromMilliseconds(150);
 
     /// <summary>True for an error code that refuses the action for its window: TargetDeniedByPolicy or TargetIsAgentHost.</summary>
     public static bool RefusesWindow(string? errorCode) =>
@@ -123,12 +130,13 @@ public static class ActionObservation
             return new ObservationBaseline(null, "The read before the action was not made: the call had no time left for it.");
         }
 
+        long? callEnds = remaining is { } callLeft ? Stopwatch.GetTimestamp() + (long)(callLeft.TotalSeconds * Stopwatch.Frequency) : null;
         try
         {
             var snapshot = await desktopState.GetStateAsync(ComparisonRequest(window, deadline), cancellationToken).ConfigureAwait(false);
             return DesktopStateChanges.Unusable(snapshot.State) is { } why
                 ? new ObservationBaseline(null, $"The read before the action {why}.")
-                : new ObservationBaseline(snapshot.State, null);
+                : new ObservationBaseline(snapshot.State, null) { CallEnds = callEnds };
         }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -196,7 +204,9 @@ public static class ActionObservation
 
     /// <summary>
     /// <paramref name="result"/> with what changed: the window read before while it is still a window, else the window the
-    /// action was for or the window in front; and when another window than before came to the front, that window.
+    /// action was for or the window in front; and when another window than before came to the front, that window. When nothing
+    /// differs it looks once more, <see cref="SecondLookDelay"/> later and within the time the call has left, and reports that
+    /// comparison; without time for that look, or when it fails, changed is null.
     /// </summary>
     internal static async Task<T> ChangesAsync<T>(
         T result, long window, bool refusedWindow, ObservationBaseline before, Func<T, DesktopState, T> withObserved,
@@ -215,33 +225,72 @@ public static class ActionObservation
                     plain.State.WindowTitle, Warning: before.Warning + " Observed is the read after it."));
         }
 
+        var first = await CompareAsync(result, window, refusedWindow, baseline, withObserved, desktopState, windows, null,
+            cancellationToken).ConfigureAwait(false);
+        if (first.Changes.Changed != false)
+        {
+            return withChanges(first.Result, first.Changes);
+        }
+
+        // Nothing differs yet: look once more a moment later, within what is left of the call, before saying nothing changed
+        var left = before.CallEnds is { } ends
+            ? Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), ends)
+            : SecondLookDelay + BeforeReadDeadline;
+        if (left - SecondLookDelay < MinBeforeRead)
+        {
+            return withChanges(first.Result, first.Changes with { Changed = null, Warning = NoSecondLook });
+        }
+
+        await Task.Delay(SecondLookDelay, cancellationToken).ConfigureAwait(false);
+        var timeout = left - SecondLookDelay < BeforeReadDeadline ? left - SecondLookDelay : BeforeReadDeadline;
+        var second = await CompareAsync(result, window, refusedWindow, baseline, withObserved, desktopState, windows, timeout,
+            cancellationToken).ConfigureAwait(false);
+        return second.Compared
+            ? withChanges(second.Result, second.Changes)
+            : withChanges(first.Result, first.Changes with { Changed = null, Warning = $"{SecondLookFailed} {second.Changes.Warning}" });
+    }
+
+    private const string NoSecondLook =
+        "changed is null: nothing differed right after the action, and the call had no time left to look again a moment later.";
+
+    private const string SecondLookFailed = "changed is null: nothing differed right after the action, and the second look failed:";
+
+    /// <summary>
+    /// <paramref name="baseline"/> compared with a comparison read after the action: of the window read before while it is
+    /// still a window, else the window the action was for or the window in front; and when another window than before came to
+    /// the front, of that window. Compared is false when there was no usable read to compare (the changes then say why).
+    /// </summary>
+    private static async Task<(T Result, ObservedChanges Changes, bool Compared)> CompareAsync<T>(
+        T result, long window, bool refusedWindow, DesktopState baseline, Func<T, DesktopState, T> withObserved,
+        IDesktopStateService desktopState, IWindowService? windows, TimeSpan? timeout, CancellationToken cancellationToken)
+    {
         var gone = windows?.IsValidWindow((nint)baseline.WindowHandle) == false;
         nint? read = !gone && !refusedWindow ? (nint)baseline.WindowHandle : Observed(window, refusedWindow, windows);
-        var after = await ReadAsync(read, desktopState, comparison: true, cancellationToken).ConfigureAwait(false);
+        var after = await ReadAsync(read, desktopState, comparison: true, cancellationToken, timeout).ConfigureAwait(false);
         if (after.State == null)
         {
-            return withChanges(result, new ObservedChanges(null, Warning: after.Warning));
+            return (result, new ObservedChanges(null, Warning: after.Warning), false);
         }
 
         if (DesktopStateChanges.Unusable(after.State) is { } why)
         {
-            return withChanges(withObserved(result, after.State), new ObservedChanges(null, after.State.WindowHandle,
-                after.State.WindowTitle, Warning: $"The read after the action {why}; observed is that read."));
+            return (withObserved(result, after.State), new ObservedChanges(null, after.State.WindowHandle,
+                after.State.WindowTitle, Warning: $"The read after the action {why}; observed is that read."), false);
         }
 
         // A window that came to the front (a dialog, another app) is what the agent acts on next: its lines, not the old ones
         if (read != null && after.State.Foreground is { } front && front.Handle != baseline.Foreground?.Handle &&
             front.Handle != after.State.WindowHandle && after.State.Popups?.Any(p => p.Handle == front.Handle) != true)
         {
-            var frontRead = await ReadAsync(null, desktopState, comparison: true, cancellationToken).ConfigureAwait(false);
+            var frontRead = await ReadAsync(null, desktopState, comparison: true, cancellationToken, timeout).ConfigureAwait(false);
             if (frontRead.State is { } frontState && DesktopStateChanges.Unusable(frontState) == null &&
                 frontState.WindowHandle != baseline.WindowHandle)
             {
-                return withChanges(result, DesktopStateChanges.Compare(baseline, frontState, gone));
+                return (result, DesktopStateChanges.Compare(baseline, frontState, gone), true);
             }
         }
 
-        return withChanges(result, DesktopStateChanges.Compare(baseline, after.State, gone));
+        return (result, DesktopStateChanges.Compare(baseline, after.State, gone), true);
     }
 
     /// <summary>
@@ -249,11 +298,13 @@ public static class ActionObservation
     /// (<see cref="ComparisonRequest"/>) or the default one, or why there is none.
     /// </summary>
     private static async Task<(DesktopState? State, string? Warning)> ReadAsync(
-        nint? window, IDesktopStateService desktopState, bool comparison, CancellationToken cancellationToken)
+        nint? window, IDesktopStateService desktopState, bool comparison, CancellationToken cancellationToken, TimeSpan? timeout = null)
     {
         try
         {
-            var request = comparison ? ComparisonRequest(window) : DesktopStateTools.Request(window, DesktopStateRequest.DefaultInclude);
+            var request = comparison
+                ? ComparisonRequest(window, timeout)
+                : DesktopStateTools.Request(window, DesktopStateRequest.DefaultInclude);
             var snapshot = await desktopState.GetStateAsync(request, cancellationToken).ConfigureAwait(false);
             return (snapshot.State, null);
         }
@@ -274,4 +325,11 @@ public static class ActionObservation
 /// </summary>
 /// <param name="State">The read; null when it failed or could not read the window's elements in full time.</param>
 /// <param name="Warning">Why there is no state.</param>
-public sealed record ObservationBaseline(DesktopState? State, string? Warning);
+public sealed record ObservationBaseline(DesktopState? State, string? Warning)
+{
+    /// <summary>
+    /// When the call's time runs out (a <see cref="Stopwatch"/> timestamp), when the read was given the time the call had left;
+    /// null for a call without a deadline of its own. The second look after an act that changed nothing stays within it.
+    /// </summary>
+    internal long? CallEnds { get; init; }
+}

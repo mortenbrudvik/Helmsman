@@ -98,6 +98,9 @@ public class UIElementService : IUIElementService
     /// <summary>The control types of the texts a comparison read keeps although they are not interactable.</summary>
     private static readonly HashSet<string> ComparedTextTypes = new(StringComparer.OrdinalIgnoreCase) { "Text", "StatusBar" };
 
+    /// <summary>The patterns with a state or a value a comparison read stamps: every action pattern but Invoke.</summary>
+    private const UiaPatterns StatePatterns = UiaPatterns.Actions & ~UiaPatterns.Invoke;
+
     /// <summary>
     /// How many of the elements still waiting a walk stopped by maxElements asks for a child; after that, something is
     /// assumed left unread.
@@ -1287,17 +1290,27 @@ public class UIElementService : IUIElementService
         }
 
         /// <summary>
+        /// The element's stamp for a comparison read: the states its level's read brought, and whether it is a text that is
+        /// not interactable. Without them (a level read one element at a time, an element read on its own, a tree that reads
+        /// no states) the stamp says its states were not read, unless the element has no pattern with a state or a value: a
+        /// text that is not interactable has none, and neither has an element whose patterns were read and hold none.
+        /// </summary>
+        private static ElementStamp StampOf(Candidate candidate, bool textOnly)
+        {
+            if (candidate.Cached?.Stamp is { } stamp)
+            {
+                return stamp with { TextOnly = textOnly };
+            }
+
+            var stateless = textOnly || (candidate.Cached is { } cached && (cached.Patterns & StatePatterns) == 0);
+            return new ElementStamp(TextOnly: textOnly, StatesRead: stateless);
+        }
+
+        /// <summary>
         /// Whether the element can take focus or supports an action pattern: from the properties fetched with its level,
         /// or from a fresh read when it was read on its own. An element whose properties cannot be read counts as
         /// skipped and is left out; its subtree is still walked.
         /// </summary>
-        /// <summary>
-        /// The element's stamp for a comparison read: the states its level's read brought (none for an element read on its
-        /// own), and whether it is a text that is not interactable.
-        /// </summary>
-        private static ElementStamp StampOf(Candidate candidate, bool textOnly) =>
-            (candidate.Cached?.Stamp ?? new ElementStamp()) with { TextOnly = textOnly };
-
         private bool IsInteractable(Candidate candidate)
         {
             if (candidate.Cached is { } cached)

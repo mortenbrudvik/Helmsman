@@ -266,26 +266,33 @@ public sealed class FakeUiaTree : IUiaTree
     /// <summary>
     /// <see cref="GetChildElements(IUiaNode, CancellationToken)"/>, and with <paramref name="withStamps"/> each child's
     /// <see cref="FakeUiaNode.Stamp"/> (an empty stamp when none is set) with the hash of its value unless it is a password
-    /// field, as the UIA3 engine reads them. Each stamped fetch is counted in <see cref="StampedFetches"/>.
+    /// field, as the UIA3 engine reads them; an element with a value but no hash is stamped as not read in full. Each stamped
+    /// fetch is counted in <see cref="StampedFetches"/>. With <see cref="ReadsStamps"/> false, no stamps, as a tree that reads
+    /// no states (the UIA2 engine, the interface's default).
     /// </summary>
     public IReadOnlyList<UiaElement> GetChildElements(IUiaNode node, bool withStamps, CancellationToken cancellationToken)
     {
         var children = GetChildElements(node, cancellationToken);
-        if (!withStamps)
+        if (!withStamps || !ReadsStamps)
         {
             return children;
         }
 
         StampedFetches++;
         var fakes = Fake(node).Children;
-        return children.Select((child, i) => child with
+        return children.Select((child, i) =>
         {
-            Stamp = (fakes[i].Stamp ?? new ElementStamp()) with
+            var hash = fakes[i].IsPassword || fakes[i].Value == null ? (int?)null : StringComparer.Ordinal.GetHashCode(fakes[i].Value!);
+            var stamp = (fakes[i].Stamp ?? new ElementStamp()) with { ValueHash = hash };
+            return child with
             {
-                ValueHash = fakes[i].IsPassword || fakes[i].Value == null ? null : StringComparer.Ordinal.GetHashCode(fakes[i].Value!)
-            }
+                Stamp = (child.Patterns & UiaPatterns.Value) != 0 && hash == null ? stamp with { StatesRead = false } : stamp
+            };
         }).ToList();
     }
+
+    /// <summary>Whether the stamped child fetch stamps the children (default true, as the UIA3 engine).</summary>
+    public bool ReadsStamps { get; set; } = true;
 
     /// <summary>How many child fetches asked for the comparison stamps.</summary>
     public int StampedFetches { get; private set; }

@@ -382,7 +382,8 @@ public sealed class Uia3Tree : IUiaTree
     /// <remarks>
     /// With stamps the call caches the states and the password flag with the walk's properties. The values come from one more
     /// call, made only when the level has an element with a value that is no password field: its condition leaves password
-    /// fields out, so UI Automation never reads their values, and only a hash of each value is kept.
+    /// fields out, so UI Automation never reads their values, and only a hash of each value is kept. An element with a value
+    /// that has no hash (a password field, a value that could not be read) is stamped as not read in full.
     /// </remarks>
     public IReadOnlyList<UiaElement> GetChildElements(IUiaNode node, bool withStamps, CancellationToken cancellationToken)
     {
@@ -410,7 +411,7 @@ public sealed class Uia3Tree : IUiaTree
 
             if (!withValue)
             {
-                return elements;
+                return WithUnreadValues(elements);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -426,11 +427,18 @@ public sealed class Uia3Tree : IUiaTree
                 }
             }
 
-            return elements.Select(e => e.RuntimeId is { Count: > 0 } id && hashes.TryGetValue(string.Join('.', id), out var hash)
-                ? e with { Stamp = e.Stamp! with { ValueHash = hash } }
-                : e).ToList();
+            return WithUnreadValues(elements.Select(e =>
+                e.RuntimeId is { Count: > 0 } id && hashes.TryGetValue(string.Join('.', id), out var hash)
+                    ? e with { Stamp = e.Stamp! with { ValueHash = hash } }
+                    : e).ToList());
         });
     }
+
+    /// <summary><paramref name="elements"/>, each with a value but no hash of it stamped as not read in full.</summary>
+    private static List<UiaElement> WithUnreadValues(List<UiaElement> elements) =>
+        elements.Select(e => (e.Patterns & UiaPatterns.Value) != 0 && e.Stamp is { ValueHash: null } stamp
+            ? e with { Stamp = stamp with { StatesRead = false } }
+            : e).ToList();
 
     /// <summary>The Toggle, SelectionItem, ExpandCollapse and RangeValue states the stamp request cached, each null when not served.</summary>
     internal static ElementStamp StampOf(IUIAutomationElement element) => new(

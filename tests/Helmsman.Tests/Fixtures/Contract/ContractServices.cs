@@ -548,9 +548,10 @@ public sealed class ContractServices : IDisposable
         UiElements.Setup(u => u.GetUIElementsAsync(It.IsAny<nint>(), It.IsAny<int>(), It.IsAny<UIElementFilter?>(),It.IsAny<IProgress<OperationProgress>?>(),It.IsAny<CancellationToken>()))
             .ReturnsAsync((nint handle, int depth, UIElementFilter? filter, IProgress<OperationProgress>? _, CancellationToken _) =>
                 filter?.MaxElements is { } max && max < TypicalDesktop.Count(tree)
-                    ? new UIElementResult(true, handle, notepad.Title, TypicalDesktop.Take(tree, max), max, depth, 184.5, DepthReached: 3,
-                        Truncated: true, TruncationReason: UIElementTruncationReason.MaxElements)
-                    : new UIElementResult(true, handle, notepad.Title, tree, TypicalDesktop.Count(tree), depth, 184.5, DepthReached: 3));
+                    ? new UIElementResult(true, handle, notepad.Title, Stamped(TypicalDesktop.Take(tree, max), filter), max, depth, 184.5,
+                        DepthReached: 3, Truncated: true, TruncationReason: UIElementTruncationReason.MaxElements)
+                    : new UIElementResult(true, handle, notepad.Title, Stamped(tree, filter), TypicalDesktop.Count(tree), depth, 184.5,
+                        DepthReached: 3));
 
         Inspection.Setup(i => i.GetFocusedElementAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new FocusedElementResult(true, TypicalDesktop.FocusedEdit, TypicalDesktop.NotepadHandle, notepad.Title,
@@ -665,6 +666,19 @@ public sealed class ContractServices : IDisposable
     }
 
     /// <summary>A launch that started a process and, when it waited, found the window.</summary>
+    /// <summary>
+    /// The tree as a comparison read returns it (<see cref="UIElementFilter.ForComparison"/>): every element with a stamp whose
+    /// states were read, as UI Automation 3 reads a window; other reads unchanged.
+    /// </summary>
+    private static IReadOnlyList<UIElementInfo> Stamped(IReadOnlyList<UIElementInfo> elements, UIElementFilter? filter) =>
+        filter?.ForComparison != true
+            ? elements
+            : elements.Select(e => e with
+            {
+                Stamp = new ElementStamp(),
+                Children = e.Children == null ? null : Stamped(e.Children, filter)
+            }).ToList();
+
     private static LaunchResult TypicalLaunch(bool waited, WindowInfo window, int processId) => waited
         ? new LaunchResult(true, ProcessId: processId, WindowHandle: window.Handle, Status: LaunchStatus.WindowObserved, Window: window, LauncherExited: false)
         : new LaunchResult(true, ProcessId: processId, Status: LaunchStatus.Started);

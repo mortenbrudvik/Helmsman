@@ -485,7 +485,7 @@ public class RunStepsContractTests
         // Act
         var result = await server.CallToolAsync("run_steps", args);
 
-        // Assert - changes also read the window once before the first step
+        // Assert - changes also read the window once before the first step, and look again before saying nothing changed
         result.IsError.Should().NotBe(true, Text(result));
         var body = Body(result);
         if (observe == "state")
@@ -500,7 +500,7 @@ public class RunStepsContractTests
         }
 
         services.UiElements.Verify(u => u.GetUIElementsAsync((nint)Notepad, It.IsAny<int>(), It.IsAny<UIElementFilter?>(),
-            It.IsAny<IProgress<OperationProgress>?>(), It.IsAny<CancellationToken>()), Times.Exactly(observe == "state" ? 1 : 2));
+            It.IsAny<IProgress<OperationProgress>?>(), It.IsAny<CancellationToken>()), Times.Exactly(observe == "state" ? 1 : 3));
     }
 
     [Fact]

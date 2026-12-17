@@ -20,9 +20,10 @@ public class DesktopStateChangesTests
     [Fact]
     public void Compare_SameReads_IsUnchanged()
     {
-        var changes = DesktopStateChanges.Compare(State(Form), State(Form), beforeWindowGone: false);
+        var changes = DesktopStateChanges.Compare(Read(Form), Read(Form), beforeWindowGone: false);
 
         Assert.False(changes.Changed);
+        Assert.Null(changes.Warning);
         Assert.Equal(Window, changes.WindowHandle);
         Assert.Null(changes.Added);
         Assert.Null(changes.Removed);
@@ -38,7 +39,7 @@ public class DesktopStateChangesTests
     {
         var after = Form.Replace("@10,40 80x24", "@12,44 90x24", StringComparison.Ordinal);
 
-        var changes = DesktopStateChanges.Compare(State(Form), State(after), beforeWindowGone: false);
+        var changes = DesktopStateChanges.Compare(Read(Form), Read(after), beforeWindowGone: false);
 
         Assert.False(changes.Changed);
         Assert.Equal(1, changes.Moved);
@@ -156,15 +157,92 @@ public class DesktopStateChangesTests
     }
 
     [Fact]
-    public void Compare_PasswordField_ValueNeverCompared()
+    public void Compare_FocusedPasswordField_NothingElseDiffers_IsUnknownNotUnchanged()
     {
-        var before = State(Form) with { Focus = Focus("w1e2", "Edit", "Pin", null, password: true) with { ValueStamp = 1 } };
-        var after = State(Form) with { Focus = Focus("w1e2", "Edit", "Pin", null, password: true) with { ValueStamp = 2 } };
+        // A password's value is never read, so typing one changes nothing the comparison sees: it cannot say nothing changed
+        var before = Read(Form) with { Focus = Focus("w1e2", "Edit", "Pin", null, password: true) };
+        var after = Read(Form) with { Focus = Focus("w1e2", "Edit", "Pin", null, password: true) };
 
         var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
 
-        Assert.False(changes.Changed);
+        Assert.Null(changes.Changed);
         Assert.Null(changes.FocusValueChanged);
+        Assert.Contains("password", changes.Warning, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Compare_FocusedPasswordField_SomethingElseDiffers_IsChanged()
+    {
+        var focus = Focus("w1e2", "Edit", "Pin", null, password: true);
+        var after = Form.Replace("80x24 [disabled]", "80x24", StringComparison.Ordinal);
+
+        var changes = DesktopStateChanges.Compare(Read(Form) with { Focus = focus }, Read(after) with { Focus = focus },
+            beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Null(changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_FocusValueReadOnlyOnce_IsUnknown_NotAValueChange()
+    {
+        // The same element by its description, its value read in one of the reads only: nothing says the value changed
+        var before = Read(Form) with { Focus = Focus("w1e2", "Edit", "Name", "name") };
+        var after = Read(Form) with { Focus = Focus("w1e2", "Edit", "Name", "name") with { ValueStamp = 7 } };
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+
+        Assert.Null(changes.FocusValueChanged);
+        Assert.Null(changes.Changed);
+        Assert.NotNull(changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_FocusMovedToAnElementWithAValue_IsAFocusChange_NotAValueChange()
+    {
+        var before = Read(Form) with { Focus = Focus("w1e3", "Button", "Save", "save") };
+        var after = Read(Form) with { Focus = Focus("w1e2", "Edit", "Name", "name") with { ValueStamp = 7 } };
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Equal("w1e2 Edit 'Name' aid=name", changes.Focus);
+        Assert.Null(changes.FocusValueChanged);
+    }
+
+    [Fact]
+    public void Compare_ReadsWithoutStamps_NothingDiffers_IsUnknownNotUnchanged()
+    {
+        // A tree that reads no states (UI Automation 2, another IUiaTree) cannot show a toggle or a value that changed
+        var changes = DesktopStateChanges.Compare(State(Form), State(Form), beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.NotNull(changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_ALineWhoseStatesWereNotRead_NothingDiffers_IsUnknownNotUnchanged()
+    {
+        // A level too wide to read cached, or an element read on its own: its line has a stamp, but not its states
+        var unread = new ElementStamp(StatesRead: false);
+        var before = Stamped(Form, new ElementStamp(), new ElementStamp(), new ElementStamp(), unread);
+        var after = Stamped(Form, new ElementStamp(), new ElementStamp(), new ElementStamp(), unread);
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false);
+
+        Assert.Null(changes.Changed);
+        Assert.NotNull(changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_ALineWhoseStatesWereNotRead_SomethingElseDiffers_IsChanged()
+    {
+        var after = Form.Replace("'Remember'", "'Remember me'", StringComparison.Ordinal);
+
+        var changes = DesktopStateChanges.Compare(State(Form), State(after), beforeWindowGone: false);
+
+        Assert.True(changes.Changed);
+        Assert.Null(changes.Warning);
     }
 
     [Fact]
@@ -289,13 +367,13 @@ public class DesktopStateChangesTests
     }
 
     [Fact]
-    public void Compare_StampsOfOneReadOnly_AreNotCompared()
+    public void Compare_StampsOfOneReadOnly_AreNotCompared_AndCannotSayNothingChanged()
     {
         var before = Stamped(Form, null, null, null, new ElementStamp(ToggleState: 0));
 
         var changes = DesktopStateChanges.Compare(before, State(Form), beforeWindowGone: false);
 
-        Assert.False(changes.Changed);
+        Assert.Null(changes.Changed);
         Assert.Null(changes.Updated);
     }
 
@@ -423,6 +501,11 @@ public class DesktopStateChangesTests
 
     private static DesktopFocus Focus(string elementRef, string type, string name, string? automationId, bool password = false) =>
         new(elementRef, type, name, automationId, null, Window, "notepad", password ? true : null);
+
+    /// <summary>A comparison read in which every element line has a stamp with nothing in it but that its states were read.</summary>
+    internal static DesktopState Read(string text) =>
+        Stamped(text, text.Split('\n').Where(l => l.Trim().Length > 0 && !l.TrimStart().StartsWith('#'))
+            .Select(_ => (ElementStamp?)new ElementStamp()).ToArray());
 
     /// <summary>A comparison read: <paramref name="text"/> with one stamp per element line.</summary>
     private static DesktopState Stamped(string text, params ElementStamp?[] stamps)

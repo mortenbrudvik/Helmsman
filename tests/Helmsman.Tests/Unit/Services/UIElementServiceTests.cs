@@ -411,8 +411,46 @@ public class UIElementServiceTests
         byName["Remember me"].Stamp.Should().Be(new ElementStamp(ToggleState: 1));
         byName["Name"].Stamp!.ValueHash.Should().Be(StringComparer.Ordinal.GetHashCode("Ada"));
         byName["Password"].Stamp!.ValueHash.Should().BeNull("a password field's value is never read or hashed");
+        byName["Password"].Stamp!.StatesRead.Should().BeFalse("a value never read cannot show that it changed");
+        byName["Name"].Stamp!.StatesRead.Should().BeTrue();
         byName["Off"].IsEnabled.Should().BeFalse("a control that became disabled is reported as disabled, not as gone");
         byName["Off"].Stamp!.TextOnly.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GetUIElements_ForComparison_TreeThatReadsNoStates_StampsOnlyTheStatelessAsRead()
+    {
+        // Arrange - a tree that reads no states (UIA2): a control with a state has a stamp that says its states were not read
+        _tree.ReadsStamps = false;
+        Window(
+            Node("Text", "Ready"),
+            new FakeUiaNode("CheckBox", "Remember me") { ActionPatterns = ["Toggle"] },
+            new FakeUiaNode("Button", "Save") { ActionPatterns = ["Invoke"] });
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle,
+            filter: new UIElementFilter(InteractableOnly: true) { ForComparison = true });
+
+        // Assert
+        var byName = result.Elements!.ToDictionary(e => e.Name!);
+        byName["Remember me"].Stamp!.StatesRead.Should().BeFalse();
+        byName["Save"].Stamp!.StatesRead.Should().BeTrue("an element with no pattern that holds a state has no state to miss");
+        byName["Ready"].Stamp!.StatesRead.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task GetUIElements_ForComparison_LevelTooWideToReadCached_StampsItsControlsAsNotRead()
+    {
+        // Arrange - a level wider than the cached read takes is read one element at a time, without states
+        Window(Enumerable.Range(0, UIElementService.CachedLevelLimit + 1)
+            .Select(i => new FakeUiaNode("CheckBox", $"Option {i}") { ActionPatterns = ["Toggle"] }).ToArray());
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle,
+            filter: new UIElementFilter(InteractableOnly: true, MaxElements: 1000) { ForComparison = true });
+
+        // Assert
+        result.Elements!.Should().NotBeEmpty().And.OnlyContain(e => e.Stamp != null && !e.Stamp.StatesRead);
     }
 
     [Fact]
