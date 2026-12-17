@@ -110,8 +110,8 @@ public static class ActionObservation
     /// check and confirmation, just before the action, and only when the action will be attempted.
     /// </summary>
     /// <remarks>
-    /// The read has <see cref="BeforeReadDeadline"/>, and never more than <paramref name="remaining"/>, the time the call has
-    /// left. A read that fails, cannot read the window or its elements, or runs out of time leaves the baseline without a
+    /// The read has <see cref="BeforeReadDeadline"/>, and never more than half of <paramref name="remaining"/>, the time the
+    /// call has left: the other half is the action's, so a slow read never leaves it no time. A read that fails, cannot read the window or its elements, or runs out of time leaves the baseline without a
     /// state: the action goes ahead, and the result then carries a warning and the 'state' observation instead of the
     /// comparison. Only the caller's cancellation is thrown; nothing has been sent then.
     /// </remarks>
@@ -124,7 +124,7 @@ public static class ActionObservation
             return null;
         }
 
-        var deadline = remaining is { } left && left < BeforeReadDeadline ? left : BeforeReadDeadline;
+        var deadline = remaining is { } left && left / 2 < BeforeReadDeadline ? left / 2 : BeforeReadDeadline;
         if (deadline < MinBeforeRead)
         {
             return new ObservationBaseline(null, "The read before the action was not made: the call had no time left for it.");

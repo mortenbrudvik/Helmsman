@@ -291,7 +291,8 @@ public sealed partial class StepRunner
     /// </param>
     /// <param name="spentBefore">
     /// The part of <paramref name="maxDuration"/> the call spent before the run (run_steps' read before it, for observe
-    /// 'changes'): the steps get the rest. An error still names the whole of maxDuration, the figure the agent asked for.
+    /// 'changes'): the steps get the rest, and never less than half of maxDuration, so a slow read never times the run out
+    /// before its first step. An error still names the whole of maxDuration, the figure the agent asked for.
     /// </param>
     public async Task<StepRunOutcome> RunAsync(
         nint window,
@@ -331,7 +332,7 @@ public sealed partial class StepRunner
             }
 
             var held = _time.GetTimestamp();
-            var stepsTime = spentBefore < maxDuration ? maxDuration - spentBefore : TimeSpan.Zero;
+            var stepsTime = maxDuration - spentBefore > maxDuration / 2 ? maxDuration - spentBefore : maxDuration / 2;
             using var budget = new CancellationTokenSource(stepsTime, _time);
             using var run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, budget.Token);
 

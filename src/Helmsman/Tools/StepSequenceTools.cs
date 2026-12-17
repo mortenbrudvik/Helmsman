@@ -141,7 +141,8 @@ public class StepSequenceTools
                 $"{HostGuard.AncestorsUnknownNoteFor(target)} Nothing was done: name the window you mean to act on.");
         }
 
-        // observe 'changes' compares with a read just before the run; a failed read never stops the run, and its time is the run's
+        // observe 'changes' compares with a read just before the run; a failed read never stops the run. The read gets at most
+        // half of maxDurationMs, and its time comes off the steps', which keep at least the other half
         var reading = Stopwatch.StartNew();
         var before = await ActionObservation.BeforeAsync(observe, handle, _desktopState, cancellationToken,
             TimeSpan.FromMilliseconds(maxDurationMs)).ConfigureAwait(false);

@@ -753,6 +753,22 @@ public class StepRunnerTests
         run.Result.Error.Should().Contain("maxDurationMs (2000) ran out during step 1");
     }
 
+    [Theory]
+    [InlineData(1_000, 1_000)]
+    [InlineData(1_500, 1_600)]
+    public async Task AReadBeforeThatTookTheWholeMaxDuration_StillLeavesTheStepsHalfOfIt(int maxDurationMs, int spentBeforeMs)
+    {
+        // A slow read before the run (observe 'changes') must not time the run out before its first step
+        var steps = Runner().Check([Step(StepTool.FocusWindow), Step(StepTool.FocusWindow)], _dispatcher);
+
+        var run = await Runner().RunAsync((nint)Window, steps, _dispatcher, TimeSpan.FromMilliseconds(maxDurationMs), TimeSpan.Zero,
+            null, CancellationToken.None, afterRun: null, spentBefore: TimeSpan.FromMilliseconds(spentBeforeMs));
+
+        run.Result.StoppedBy.Should().NotBe(StepStopReason.TimedOut);
+        run.Result.Steps.Select(s => s.Status).Should().Equal(StepStatus.Ok, StepStatus.Ok);
+        _dispatcher.Calls.Should().HaveCount(2);
+    }
+
     [Fact]
     public async Task AWaitCutToTheTimeLeft_ThatTimesOut_StopsTheRunAsTimedOut()
     {

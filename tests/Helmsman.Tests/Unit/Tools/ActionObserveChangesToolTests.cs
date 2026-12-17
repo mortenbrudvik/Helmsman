@@ -138,7 +138,7 @@ public class ActionObserveChangesToolTests
     public async Task NoTimeLeftToLookAgain_IsUnknownNotUnchanged()
     {
         var before = await ActionObservation.BeforeAsync(ObserveMode.Changes, Notepad, _desktopState.Object, CancellationToken.None,
-            remaining: TimeSpan.FromMilliseconds(150));
+            remaining: TimeSpan.FromMilliseconds(240));
 
         var result = await ActionObservation.ResultAsync(new TypeTextResult(true, 1, 1), true, Notepad, false, ObserveMode.Changes,
             (r, s) => r with { Observed = s }, _desktopState.Object, _windows.Object, CancellationToken.None, before,
@@ -346,14 +346,19 @@ public class ActionObserveChangesToolTests
         _requests[0].Timeout.Should().Be(TimeSpan.FromMilliseconds(1500), "a hung window must not hold up the action");
     }
 
-    [Fact]
-    public async Task TheReadBefore_NeverTakesMoreThanTheCallHasLeft()
+    [Theory]
+    [InlineData(400, 200)]
+    [InlineData(1_000, 500)]
+    [InlineData(2_000, 1_000)]
+    [InlineData(5_000, 1_500)]
+    public async Task TheReadBefore_NeverTakesMoreThanHalfOfWhatTheCallHasLeft(int remainingMs, int readMs)
     {
+        // The other half is the act's (or run_steps' steps'): a slow read must not leave them no time
         var before = await ActionObservation.BeforeAsync(ObserveMode.Changes, Notepad, _desktopState.Object, CancellationToken.None,
-            remaining: TimeSpan.FromMilliseconds(400));
+            remaining: TimeSpan.FromMilliseconds(remainingMs));
 
         before!.State.Should().NotBeNull();
-        _requests.Should().ContainSingle().Which.Timeout.Should().Be(TimeSpan.FromMilliseconds(400));
+        _requests.Should().ContainSingle().Which.Timeout.Should().Be(TimeSpan.FromMilliseconds(readMs));
     }
 
     [Fact]
