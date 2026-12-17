@@ -193,6 +193,28 @@ public class ActionObserveChangesToolTests
     }
 
     [Fact]
+    public async Task WithoutADeadline_AVerySlowWindow_GetsNoMoreThanTheReadsOwnTimeoutForTheSecondLook()
+    {
+        // A first read of 2.7 s would give the second 5.4 s: it gets the read's own default timeout of 5 s at most
+        var before = await ActionObservation.BeforeAsync(ObserveMode.Changes, Notepad, _desktopState.Object, CancellationToken.None);
+        _reads.Enqueue(r =>
+        {
+            Thread.Sleep(2700);
+            return State(r.Window ?? InFront, After);
+        });
+        _reads.Enqueue(r => State(r.Window ?? InFront, After));
+
+        var result = await ActionObservation.ResultAsync(new TypeTextResult(true, 1, 1), true, Notepad, false, ObserveMode.Changes,
+            (r, s) => r with { Observed = s }, _desktopState.Object, _windows.Object, CancellationToken.None, before,
+            (r, c) => r with { Changes = c });
+
+        result.Payload<TypeTextResult>().Changes!.Changed.Should().BeFalse();
+        _requests.Should().HaveCount(3);
+        _requests[2].Timeout.Should().BeLessThanOrEqualTo(TimeSpan.FromMilliseconds(5010))
+            .And.BeGreaterThan(TimeSpan.FromMilliseconds(4500));
+    }
+
+    [Fact]
     public async Task WithoutADeadline_AFastWindow_GetsTheReadDeadlineForTheSecondLook()
     {
         var before = await ActionObservation.BeforeAsync(ObserveMode.Changes, Notepad, _desktopState.Object, CancellationToken.None);

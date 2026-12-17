@@ -66,6 +66,9 @@ public static class ActionObservation
     /// </summary>
     private static readonly TimeSpan SecondLookDelay = TimeSpan.FromMilliseconds(150);
 
+    /// <summary>The longest second look's read: the read's own default timeout, so a call without a deadline never waits long.</summary>
+    private static readonly TimeSpan SecondReadCap = TimeSpan.FromMilliseconds(DesktopStateTools.DefaultTimeoutMs);
+
     /// <summary>True for an error code that refuses the action for its window: TargetDeniedByPolicy or TargetIsAgentHost.</summary>
     public static bool RefusesWindow(string? errorCode) =>
         errorCode is nameof(InputErrorCode.TargetDeniedByPolicy) or nameof(InputErrorCode.TargetIsAgentHost);
@@ -207,8 +210,8 @@ public static class ActionObservation
     /// action was for or the window in front; and when another window than before came to the front, that window. When nothing
     /// differs it looks once more, <see cref="SecondLookDelay"/> later, and reports that comparison. Its reads get
     /// <see cref="BeforeReadDeadline"/>, or twice what the first comparison took when that is longer (a slow window still
-    /// gets a real second read), and never more than the time the call has left. Without time for that look, or when it
-    /// fails, changed is null.
+    /// gets a real second read) up to <see cref="SecondReadCap"/>, and never more than the time the call has left. Without
+    /// time for that look, or when it fails, changed is null.
     /// </summary>
     internal static async Task<T> ChangesAsync<T>(
         T result, long window, bool refusedWindow, ObservationBaseline before, Func<T, DesktopState, T> withObserved,
@@ -237,7 +240,8 @@ public static class ActionObservation
         }
 
         // Nothing differs yet: look once more a moment later, within one budget, before saying nothing changed
-        var budget = SecondLookDelay + (took * 2 > BeforeReadDeadline ? took * 2 : BeforeReadDeadline);
+        var read = took * 2 > BeforeReadDeadline ? took * 2 : BeforeReadDeadline;
+        var budget = SecondLookDelay + (read < SecondReadCap ? read : SecondReadCap);
         var left = before.CallEnds is { } ends && Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), ends) is var callLeft &&
             callLeft < budget ? callLeft : budget;
         if (left - SecondLookDelay < MinBeforeRead)
