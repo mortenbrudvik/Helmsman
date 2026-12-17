@@ -599,4 +599,59 @@ public class RunStepsContractTests
         Text(result).Should().Contain("Nothing was done");
         services.ElementActions.Verify(a => a.ActAsync(It.IsAny<ElementActionRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
+
+    private static ToolsetSelection Lean() =>
+        ToolsetSelection.FromEnvironment(name => name == ToolsetSelection.ToolsetsVariable ? Toolsets.LeanPreset : null, Toolsets.Server);
+
+    [Fact]
+    public async Task UnderTheLeanPreset_TheStepKindsTheDocsList_WorkOrAreRefusedAsTheySay()
+    {
+        // docs/TOOLS.md ("run_steps under lean") lists the step kinds that work under lean and those refused as not served
+        var paragraph = File.ReadAllLines(RepositoryFiles.PathOf("docs", "TOOLS.md"))
+            .Single(line => line.StartsWith("**run_steps under lean.**", StringComparison.Ordinal));
+        var works = ListAfter(paragraph, "These step kinds work: ");
+        var refused = ListAfter(paragraph, "These are refused as not served: ");
+        var stepTools = Enum.GetValues<StepTool>().Select(StepRunner.ToolName).ToList();
+        works.Concat(refused).Should().BeEquivalentTo(stepTools, "every step kind is in one of the lists");
+
+        using var services = new ContractServices(ContractMode.Typical);
+        await using var server = await StartAsync(services, Lean());
+        foreach (var tool in stepTools)
+        {
+            // Act - a step without arguments: whether the tool is served is checked before its arguments
+            var result = await server.CallToolAsync("run_steps", Run($$"""[ { "tool": "{{tool}}" } ]"""));
+
+            // Assert
+            Text(result).Contains($"does not serve {tool}", StringComparison.Ordinal).Should().Be(refused.Contains(tool),
+                "the docs say {0} {1} under lean", tool, refused.Contains(tool) ? "is refused" : "works");
+        }
+    }
+
+    [Theory]
+    [InlineData("state")]
+    [InlineData("changes")]
+    [InlineData("screenshot")]
+    public async Task UnderTheLeanPreset_EveryObserve_IsServed(string observe)
+    {
+        // observe needs get_desktop_state, and its screenshot capture_window: lean serves both
+        using var services = new ContractServices(ContractMode.Typical);
+        await using var server = await StartAsync(services, Lean());
+        var args = Run(observe == "screenshot" ? """[ { "tool": "capture_window" } ]""" : FormFill);
+        args["observe"] = observe;
+
+        // Act
+        var result = await server.CallToolAsync("run_steps", args);
+
+        // Assert
+        var text = result.Content.OfType<TextContentBlock>().First().Text;
+        result.IsError.Should().NotBe(true, text);
+        JsonNode.Parse(text)!.AsObject().ContainsKey(observe == "changes" ? "changes" : "observed").Should().BeTrue(text);
+    }
+
+    private static List<string> ListAfter(string paragraph, string start)
+    {
+        var from = paragraph.IndexOf(start, StringComparison.Ordinal) + start.Length;
+        return paragraph[from..paragraph.IndexOf('.', from)].Replace(" and ", ", ", StringComparison.Ordinal)
+            .Split(", ", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList();
+    }
 }

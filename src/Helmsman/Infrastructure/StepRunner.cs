@@ -203,9 +203,9 @@ public sealed partial class StepRunner
 
             if (dispatcher.InputSchemaOf(tool) is not { } schema)
             {
-                throw Invalid($"{label}: the server does not serve {tool} (its toolset is off, HELMSMAN_EXCLUDE_TOOLS names it, or " +
-                              "HELMSMAN_READ_ONLY is on); get_server_info says which tools are served. A step can call only a tool the " +
-                              "server serves.");
+                throw Invalid($"{label}: the server does not serve {tool} (HELMSMAN_TOOLSETS or its preset, such as lean, leaves it " +
+                              "out, HELMSMAN_EXCLUDE_TOOLS names it, or HELMSMAN_READ_ONLY is on); get_server_info says which tools are " +
+                              "served. A step can call only a tool the server serves.");
             }
 
             var arguments = step.Args ?? [];

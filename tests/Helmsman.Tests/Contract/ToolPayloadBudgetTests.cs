@@ -211,10 +211,11 @@ public class ToolPayloadBudgetTests
     /// The token budget of the tools/list a server started with HELMSMAN_TOOLSETS=lean serves: the small surface for agents
     /// that should finish desktop tasks fast, which re-read the tool list on every round. A ratchet like
     /// <see cref="DefaultToolListTokenBudget"/>, at the measured size: 23,279 tokens (93,115 bytes, 19 tools; December
-    /// 2026, with close_window, scroll and wait_for_window, which the review added). A tool that would raise it must be
-    /// worth more to every lean session than what it costs each round.
+    /// 2026, with close_window, scroll and wait_for_window, which the review added); then 23,538 tokens (94,152 bytes) with
+    /// observe 'changes' and its review merged, as for ToolListTokenBudget on the lean tools (+259). A tool that would raise
+    /// it must be worth more to every lean session than what it costs each round.
     /// </summary>
-    public const int LeanToolListTokenBudget = 23_279;
+    public const int LeanToolListTokenBudget = 23_538;
 
     /// <summary>
     /// The tools of the lean preset with the always-on server toolset, pinned: a tool joins or leaves it as a decision, with

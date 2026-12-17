@@ -452,7 +452,7 @@ Read-only mode serves these 27 tools: [find_windows](#find_windows), [get_foregr
 
 ### The lean preset
 
-An agent reads the whole tool list again on every round, so a smaller list makes every step faster and cheaper. `HELMSMAN_TOOLSETS=lean` serves 19 tools in about 23,300 tokens of tools/list, where the default serves 62 in about 57,200 (the region above lists them; ToolPayloadBudgetTests pins both the names and the budget):
+An agent reads the whole tool list again on every round, so a smaller list makes every step faster and cheaper. `HELMSMAN_TOOLSETS=lean` serves 19 tools in about 23,500 tokens of tools/list, where the default serves 62 in about 57,600 (the region above lists them; ToolPayloadBudgetTests pins both the names and the budget):
 
 - **Server:** [get_server_info](#get_server_info), [get_control_status](#get_control_status), [resume_input](#resume_input), [release_all_input](#release_all_input) (the `server` toolset, always on).
 - **Observe:** [get_desktop_state](#get_desktop_state) (windows, focus, popups and the target's elements in one call), [find_ui_elements](#find_ui_elements), [read_element_text](#read_element_text), [wait_for_element](#wait_for_element), [capture_window](#capture_window). capture_window is in because get_desktop_state's screenshot and the `observe` option's screenshot are served only beside it.

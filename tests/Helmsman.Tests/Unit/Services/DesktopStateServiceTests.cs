@@ -1393,6 +1393,19 @@ public class DesktopStateServiceTests
     }
 
     [Fact]
+    public void EveryObservation_IsAvailable_UnderTheLeanPreset()
+    {
+        // observe 'state' and 'changes' need get_desktop_state, and 'screenshot' capture_window: the lean preset serves both
+        _toolsets = ToolsetSelection.FromEnvironment(
+            name => name == ToolsetSelection.ToolsetsVariable ? Toolsets.LeanPreset : null, Toolsets.Server);
+
+        var sut = CreateSut();
+
+        sut.StateUnavailable().Should().BeNull();
+        sut.ScreenshotUnavailable().Should().BeNull();
+    }
+
+    [Fact]
     public async Task ACancelledCall_IsCancelled()
     {
         using var cancelled = new CancellationTokenSource();

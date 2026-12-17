@@ -153,6 +153,17 @@ public class StepRunnerTests
     }
 
     [Fact]
+    public void Check_RefusesAToolTheServerDoesNotServe_NamingAPresetAsACause()
+    {
+        // Under the lean preset the input toolset is on and send_keys is still not served: the refusal must not blame the toolset alone
+        _dispatcher.NotServed.Add("send_keys");
+
+        Refusal(() => Check(Step(StepTool.SendKeys, """{ "keys": "a" }""")))
+            .Should().Contain("preset, such as lean,").And.Contain("HELMSMAN_EXCLUDE_TOOLS").And.Contain("HELMSMAN_READ_ONLY")
+            .And.Contain("get_server_info");
+    }
+
+    [Fact]
     public void Check_RefusesAnArgumentTheStepsToolDoesNotDeclare_NamingTheOneItMeant()
     {
         Refusal(() => Check(Step(StepTool.TypeText, """{ "txt": "a" }""")))
