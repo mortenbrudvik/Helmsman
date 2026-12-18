@@ -13,10 +13,21 @@ public sealed class FakeTogglePattern(UiaToggleState state) : IUiaTogglePattern
     public void Toggle() => Toggles++;
 }
 
-/// <inheritdoc cref="FakeTogglePattern"/>
+/// <summary>
+/// An ExpandCollapse pattern whose state is what the test sets; Expand and Collapse set it. Every read of the state throws
+/// <see cref="ReadFailure"/> while that is set (a provider that fails the call).
+/// </summary>
 public sealed class FakeExpandCollapsePattern(UiaExpandCollapseState state) : IUiaExpandCollapsePattern
 {
-    public UiaExpandCollapseState ExpandCollapseState { get; set; } = state;
+    private UiaExpandCollapseState _state = state;
+
+    public UiaExpandCollapseState ExpandCollapseState
+    {
+        get => ReadFailure != null ? throw ReadFailure : _state;
+        set => _state = value;
+    }
+
+    public Exception? ReadFailure { get; set; }
 
     public void Expand() => ExpandCollapseState = UiaExpandCollapseState.Expanded;
 

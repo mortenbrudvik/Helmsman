@@ -838,14 +838,30 @@ public sealed partial class ElementActionService : IElementActionService
                 break;
             }
 
+            // Read again only while the outcome is false: the state may still change. A window that opened after an MSAA
+            // default action has answered for it already, so no further read is waited for.
             after = state;
-            if (Verify(call.Request, element, state) != false)
+            if (Outcome(call.Request, element, method, state, () => _probe.OpenedSince(windowsBefore)) != false)
             {
                 break;
             }
         }
 
         return Finish(call, element, method, windowsBefore, receiving, after);
+    }
+
+    /// <summary>
+    /// What the state read after the action says of it (<see cref="Verify"/>), and the one thing beside that state that
+    /// answers for an action: an MSAA default action that left the element's own state as it was but opened a window of the
+    /// application did something, so its outcome is unknown (null), not false. Only the default action, which promises no
+    /// state: a toggle that did not toggle did not do what was asked, whatever opened. <paramref name="opened"/> is asked
+    /// only in that case.
+    /// </summary>
+    private static bool? Outcome(
+        ElementActionRequest request, PreparedElement element, ElementActionMethod method, AfterRead after, Func<AppWindowsOpened> opened)
+    {
+        var verified = Verify(request, element, after);
+        return verified == false && method == ElementActionMethod.LegacyIAccessible && opened().All.Count > 0 ? null : verified;
     }
 
     private ElementActionResult Finish(
@@ -857,15 +873,10 @@ public sealed partial class ElementActionService : IElementActionService
 
         // Nothing done means the state asked for was there already; except for realize, which can find nothing to do for an
         // item that is still offscreen (no VirtualizedItem or ScrollItem pattern): its outcome, on screen, is checked
+        var opened = _probe.OpenedSince(windowsBefore);
         var verified = method == ElementActionMethod.None && request.Action != ElementActionKind.Realize
             ? true
-            : Verify(request, element, after);
-        var opened = _probe.OpenedSince(windowsBefore);
-        if (verified == false && method == ElementActionMethod.LegacyIAccessible && opened.All.Count > 0)
-        {
-            // An MSAA default action that left the element's own state as it was but opened a window did something
-            verified = null;
-        }
+            : Outcome(request, element, method, after, () => opened);
 
         var warnings = new List<string?> { after.Warning, SeveralOpened(opened) };
         if (verified == false && method != ElementActionMethod.None)

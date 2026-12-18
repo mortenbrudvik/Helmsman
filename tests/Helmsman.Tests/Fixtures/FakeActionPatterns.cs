@@ -24,11 +24,18 @@ public sealed class FakeCyclingTogglePattern(UiaToggleState state, bool threeSta
     private UiaToggleState _reported;
     private int _staleLeft;
 
-    /// <summary>The state; after a toggle, the old one for the next <see cref="StaleReads"/> reads.</summary>
+    /// <summary>
+    /// The state; after a toggle, the old one for the next <see cref="StaleReads"/> reads. Throws <see cref="ReadFailure"/> when set.
+    /// </summary>
     public UiaToggleState ToggleState
     {
         get
         {
+            if (ReadFailure != null)
+            {
+                throw ReadFailure;
+            }
+
             if (_staleLeft > 0)
             {
                 _staleLeft--;
@@ -41,6 +48,9 @@ public sealed class FakeCyclingTogglePattern(UiaToggleState state, bool threeSta
     }
 
     public int Toggles { get; private set; }
+
+    /// <summary>Thrown by every read of <see cref="ToggleState"/> while set: a provider that fails the call.</summary>
+    public Exception? ReadFailure { get; set; }
 
     /// <summary>When set, toggling does nothing to the state (an application that refuses it silently).</summary>
     public bool Stuck { get; set; }

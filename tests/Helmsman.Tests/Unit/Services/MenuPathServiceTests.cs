@@ -140,14 +140,14 @@ public class MenuPathServiceTests
                 new OpenedWindow((long)FileMenu, string.Empty, "#32768", 4242, "notepad")),
             ElementActionKind.Invoke => new ElementActionResult(false, "invoke", request.Ref, Error: "No pattern.",
                 ErrorCode: nameof(UIElementErrorCode.PatternNotSupported)),
-            _ => Done(request, ElementActionMethod.Toggle)
+            _ => Done(request, ElementActionMethod.SelectionItem)
         };
 
         var result = await RunAsync("File", "Save As");
 
         result.Success.Should().BeTrue(result.Error);
         _acted.Select(a => a.Action).Should().Equal(ElementActionKind.Expand, ElementActionKind.Invoke, ElementActionKind.Click);
-        result.Method.Should().Be(ElementActionMethod.Toggle);
+        result.Method.Should().Be(ElementActionMethod.SelectionItem);
     }
 
     [Fact]

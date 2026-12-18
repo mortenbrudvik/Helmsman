@@ -814,7 +814,8 @@ public sealed partial class ElementActionService
 
     /// <summary>
     /// Whether the state after the action shows its effect: true, false, or null when the action has no state to check (an
-    /// Invoke, a mouse click) or the state could not be read (a password field's value).
+    /// Invoke, a mouse click) or the state could not be read (a password field's value, a toggle state its provider failed to
+    /// answer before or after).
     /// </summary>
     private static bool? Verify(ElementActionRequest request, PreparedElement element, AfterRead after)
     {
@@ -834,15 +835,19 @@ public sealed partial class ElementActionService
         {
             ElementActionKind.Invoke => method switch
             {
-                ElementActionMethod.Toggle => state.ToggleState != before.ToggleState,
+                ElementActionMethod.Toggle => Changed(before.ToggleState, state.ToggleState),
                 ElementActionMethod.LegacyIAccessible => OwnStateChanged(before, state),
                 _ => null
             },
             ElementActionKind.Click => method switch
             {
-                ElementActionMethod.Toggle => state.ToggleState != before.ToggleState,
+                ElementActionMethod.Toggle => Changed(before.ToggleState, state.ToggleState),
                 ElementActionMethod.SelectionItem => state.IsSelected == true,
-                ElementActionMethod.ExpandCollapse => state.ExpandCollapseState != before.ExpandCollapseState,
+                ElementActionMethod.ExpandCollapse => Changed(before.ExpandCollapseState, state.ExpandCollapseState),
+
+                // Click comes to the default action only without a pattern of its own, so only with a leaf node's expand
+                // state: true when the element is no leaf afterwards (a tree item that loads its children when it is
+                // opened), null otherwise. It is never false here, so click has no warning for it.
                 ElementActionMethod.LegacyIAccessible => OwnStateChanged(before, state),
                 _ => null
             },
@@ -870,31 +875,35 @@ public sealed partial class ElementActionService
         };
     }
 
+    /// <summary>Whether a state differs from the one before the action; null when it was not read both times.</summary>
+    private static bool? Changed<T>(T? was, T? now) where T : struct => was is { } then && now is { } current ? !then.Equals(current) : null;
+
     /// <summary>
     /// For the MSAA default action, which says nothing about what it did (it can return without doing anything): whether the
     /// state the element has of its own (toggle state, selection, expand or collapse state) differs from the state before.
-    /// Null when it has none that was read both times, so nothing can show the action's effect; a leaf node's expand state
-    /// cannot change and does not count.
+    /// True when one of them changed; false when none changed and one of them would have shown the action; null when none
+    /// would, so nothing on the element can show the action's effect. A state that stays as it was is no evidence, and
+    /// does not count, when the action may well leave it so:
+    /// <list type="bullet">
+    /// <item>a leaf node's expand state, which cannot change;</item>
+    /// <item>a selection that was there before and after: the default action of a selected item (open it) leaves it selected;</item>
+    /// <item>a toggle state: only an item that can be selected comes here with one (invoke toggles any other element), and
+    /// its default action is the item's, which leaves its box as it is.</item>
+    /// </list>
     /// </summary>
     private static bool? OwnStateChanged(ElementState before, ElementState after)
     {
-        bool? changed = null;
-        Compare(before.ToggleState, after.ToggleState);
-        Compare(before.IsSelected, after.IsSelected);
-        if (before.ExpandCollapseState != UiaExpandCollapseState.LeafNode || after.ExpandCollapseState != UiaExpandCollapseState.LeafNode)
+        var toggle = Changed(before.ToggleState, after.ToggleState);
+        var selection = before.IsSelected == true && after.IsSelected == true ? null : Changed(before.IsSelected, after.IsSelected);
+        var expand = before.ExpandCollapseState == UiaExpandCollapseState.LeafNode && after.ExpandCollapseState == UiaExpandCollapseState.LeafNode
+            ? null
+            : Changed(before.ExpandCollapseState, after.ExpandCollapseState);
+        if (toggle == true || selection == true || expand == true)
         {
-            Compare(before.ExpandCollapseState, after.ExpandCollapseState);
+            return true;
         }
 
-        return changed;
-
-        void Compare<T>(T? was, T? now) where T : struct
-        {
-            if (was is { } then && now is { } current)
-            {
-                changed = changed == true || !then.Equals(current);
-            }
-        }
+        return selection == false || expand == false ? false : null;
     }
 
     private static bool? ScrollVerified(ElementActionRequest request, PreparedElement element, AfterRead after)
@@ -960,12 +969,9 @@ public sealed partial class ElementActionService
             "The value read back is not the text typed: the field may limit or reformat its input. Read it again before you go on.",
         ElementActionKind.Focus => "Keyboard focus is not on the element after SetFocus. Click it first (action click with fallback mouse).",
         ElementActionKind.Invoke when element.Plan.Method == ElementActionMethod.LegacyIAccessible =>
-            "The element's state (toggle state, selection, expand or collapse state) is the same after its MSAA default action: " +
-            "the action may have done nothing. Check the window before you repeat it, then try action click, which uses the " +
-            "element's own pattern, or a mouse click on it (mouse_click).",
-        ElementActionKind.Click when element.Plan.Method == ElementActionMethod.LegacyIAccessible =>
-            "The element's state (toggle state, selection, expand or collapse state) is the same after its MSAA default action: " +
-            "the action may have done nothing. Check the window before you repeat it, then try a mouse click on it (mouse_click).",
+            "No change was seen on the element (toggle state, selection, expand state) after its MSAA default action, and no new " +
+            "window of its application opened: the action may have done nothing. Check the window before you repeat it, then try " +
+            "action click, which uses the element's own pattern, or a mouse click on it (mouse_click).",
         _ => $"The state read after {ToolEnum<ElementActionKind>.Name(request.Action)} does not show its effect yet; the application " +
              "may still be updating. Read the element again before you repeat the action."
     };

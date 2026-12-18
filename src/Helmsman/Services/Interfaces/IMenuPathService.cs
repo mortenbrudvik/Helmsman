@@ -17,8 +17,9 @@ namespace Helmsman.Services.Interfaces;
 /// under their item); only when no submenu window was seen, also in the window and all its open popups, so an item missing
 /// from the submenu never matches the same name in another menu.</para>
 /// <para>Every item but the last is expanded (ExpandCollapse); an item before the last without that pattern has no submenu
-/// (it is a command), so the path stops with PatternNotSupported and the item is not invoked. The last is invoked (or
-/// clicked through its pattern, a checkable item's Toggle, when it has no Invoke). At most
+/// (it is a command), so the path stops with PatternNotSupported and the item is not invoked. The last is invoked, and
+/// invoke toggles a checkable item without Invoke itself; only an item invoke has no pattern for is clicked through
+/// click's patterns instead. At most
 /// <see cref="Services.MenuPaths.MaxItems"/> items; each search and action is bounded by the request's timeout, and the
 /// whole path by that timeout per item (at most <see cref="Services.MenuPathService.MaxTotalTimeout"/>; OperationTimedOut
 /// with the steps done). A failure stops the path; menus the earlier items opened stay open (the result says so), since

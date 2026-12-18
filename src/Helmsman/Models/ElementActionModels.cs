@@ -249,8 +249,10 @@ public sealed record OpenedWindow(long Handle, string Title, string? ClassName, 
 /// <param name="Method">How the action was carried out: the pattern, Mouse, Keyboard or None.</param>
 /// <param name="OutcomeVerified">True when the state read afterwards shows the action's effect (a toggle in the asked-for
 /// state, the value read back, the item selected, ...), false when it does not, null when the action has no state to read
-/// (an Invoke, a mouse click) or it could not be read (a password field). After an MSAA default action: whether the element's
-/// own toggle, selection or expand state changed; null when it has none, or when a window opened.</param>
+/// (an Invoke, a mouse click) or it could not be read (a password field). After an MSAA default action: true when the
+/// element's own toggle, selection or expand state changed; false, from invoke only, when none changed and no window of the
+/// application opened; null when a window opened, or when nothing on the element could show the effect (no such state, a
+/// selection that was there before and after, an unchanged toggle state, a leaf node's expand state).</param>
 /// <param name="OpenedPopup">A new top-level window of the element's application that appeared during the action (a dialog,
 /// menu or dropdown), the topmost one when several did.</param>
 /// <param name="ReceivingWindow">The window the mouse or keyboard input went to, for a Mouse or Keyboard method.</param>

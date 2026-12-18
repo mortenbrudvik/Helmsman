@@ -550,38 +550,80 @@ public sealed class ElementActionServiceTests : IDisposable
         result.Warnings.Should().BeNull();
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Invoke_OnAnItemThatCanBeSelected_DoesNotTickItsCheckBox(bool hasDefaultAction)
-    {
-        // Arrange - a list row with a check box: invoke opens the row (its default action, a double click), and its box
-        // toggles only when the box itself is clicked, as for click
-        var toggle = new FakeCyclingTogglePattern(UiaToggleState.Off);
-        var legacy = new FakeLegacyPattern(hasDefaultAction ? "Double Click" : null);
-        var row = RefOf(new FakeUiaNode("ListItem", "report.docx")
+    /// <summary>A list row with a check box and no Invoke: Toggle and SelectionItem, and the MSAA default action <paramref name="legacy"/> is.</summary>
+    private static FakeUiaNode CheckBoxRow(FakeCyclingTogglePattern toggle, FakeSelectionItemPattern selection, FakeLegacyPattern legacy) =>
+        new FakeUiaNode("ListItem", "report.docx")
             {
                 ActionPatterns = ["Toggle", "SelectionItem"], ProcessId = Pid, OtherPatterns = UiaPatterns.LegacyIAccessible
             }
             .WithPattern<IUiaTogglePattern>(toggle)
-            .WithPattern<IUiaSelectionItemPattern>(new FakeSelectionItemPattern(true))
-            .WithPattern<IUiaLegacyIAccessiblePattern>(legacy));
+            .WithPattern<IUiaSelectionItemPattern>(selection)
+            .WithPattern<IUiaLegacyIAccessiblePattern>(legacy);
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task Invoke_OnAnItemThatCanBeSelected_DoesNotTickItsCheckBox(bool hasDefaultAction, bool selected)
+    {
+        // Arrange - a list row with a check box: invoke opens the row (its default action, a double click), and its box
+        // toggles only when the box itself is clicked, as for click. The fake's default action changes nothing and opens
+        // no window.
+        var toggle = new FakeCyclingTogglePattern(UiaToggleState.Off);
+        var legacy = new FakeLegacyPattern(hasDefaultAction ? "Double Click" : null);
+        var row = RefOf(CheckBoxRow(toggle, new FakeSelectionItemPattern(selected), legacy));
 
         // Act
         var result = await ActAsync(row, ElementActionKind.Invoke);
 
         // Assert
         toggle.Toggles.Should().Be(0);
-        if (hasDefaultAction)
+        if (!hasDefaultAction)
         {
-            result.Method.Should().Be(ElementActionMethod.LegacyIAccessible);
-            legacy.DefaultActions.Should().Be(1);
+            result.ErrorCode.Should().Be("PatternNotSupported");
+            result.Error.Should().Contain("cannot be selected").And.Contain("action click");
+            return;
+        }
+
+        result.Method.Should().Be(ElementActionMethod.LegacyIAccessible);
+        legacy.DefaultActions.Should().Be(1);
+        if (selected)
+        {
+            // Opening a selected row changes neither its selection nor its box: nothing on the row can show the action's
+            // effect, so nothing says it did nothing
+            result.OutcomeVerified.Should().BeNull();
+            result.Warnings.Should().ContainSingle().Which.Should().Contain("'Double Click'");
         }
         else
         {
-            result.ErrorCode.Should().Be("PatternNotSupported");
-            result.Error.Should().Contain("action click");
+            // The row was not selected and is not selected afterwards, and no window opened: no change was seen
+            result.OutcomeVerified.Should().BeFalse();
+            result.Warnings.Should().Contain(w => w.Contains("may have done nothing") && w.Contains("no new window"));
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Invoke_ThroughTheDefaultAction_ThatTicksTheBoxOfAnItem_IsVerifiedByItsToggleState(bool selected)
+    {
+        // Arrange - an item of a checked list box, whose default action is 'Check': its box changes, its selection stays
+        var toggle = new FakeCyclingTogglePattern(UiaToggleState.Off);
+        var legacy = new FakeLegacyPattern("Check") { OnDefaultAction = () => toggle.ToggleState = UiaToggleState.On };
+        var row = RefOf(CheckBoxRow(toggle, new FakeSelectionItemPattern(selected), legacy));
+
+        // Act
+        var result = await ActAsync(row, ElementActionKind.Invoke);
+
+        // Assert
+        result.Method.Should().Be(ElementActionMethod.LegacyIAccessible);
+        toggle.Toggles.Should().Be(0);
+        result.Before!.ToggleState.Should().Be(UiaToggleState.Off);
+        result.After!.ToggleState.Should().Be(UiaToggleState.On);
+        result.After.IsSelected.Should().Be(selected);
+        result.OutcomeVerified.Should().BeTrue();
+        result.Warnings.Should().ContainSingle().Which.Should().Contain("'Check'");
     }
 
     [Theory]
@@ -631,7 +673,8 @@ public sealed class ElementActionServiceTests : IDisposable
         result.After!.IsSelected.Should().BeFalse();
         result.OutcomeVerified.Should().BeFalse();
         result.Warnings.Should().Contain(w => w.Contains("'Check'"))
-            .And.Contain(w => w.Contains("may have done nothing") && w.Contains("action click"));
+            .And.Contain(w => w.Contains("No change was seen on the element") && w.Contains("no new window") &&
+                              w.Contains("may have done nothing") && w.Contains("action click") && w.Contains("mouse_click"));
     }
 
     [Fact]
@@ -677,14 +720,40 @@ public sealed class ElementActionServiceTests : IDisposable
         opened.Warnings.Should().NotContain(w => w.Contains("may have done nothing"));
     }
 
+    /// <summary>A list row without Invoke: SelectionItem, and the MSAA default action <paramref name="legacy"/> is.</summary>
+    private static FakeUiaNode Row(bool selected, FakeLegacyPattern legacy) =>
+        new FakeUiaNode("ListItem", "report.docx") { ActionPatterns = ["SelectionItem"], ProcessId = Pid, OtherPatterns = UiaPatterns.LegacyIAccessible }
+            .WithPattern<IUiaSelectionItemPattern>(new FakeSelectionItemPattern(selected))
+            .WithPattern<IUiaLegacyIAccessiblePattern>(legacy);
+
+    [Fact]
+    public async Task Invoke_ThroughTheDefaultAction_OfAnItemThatIsSelectedAlready_IsNotSaidToHaveDoneNothing()
+    {
+        // Arrange - the default action of a selected row opens it: its selection cannot change, and what it opens is often
+        // no new window of the application (the same window shows it, another process does, or the window comes later)
+        var legacy = new FakeLegacyPattern("Double Click");
+        var row = RefOf(Row(selected: true, legacy));
+
+        // Act
+        var result = await ActAsync(row, ElementActionKind.Invoke);
+
+        // Assert - nothing shows the effect, and nothing says there was none
+        result.Success.Should().BeTrue(result.Error);
+        result.Method.Should().Be(ElementActionMethod.LegacyIAccessible);
+        legacy.DefaultActions.Should().Be(1);
+        result.Before!.IsSelected.Should().BeTrue();
+        result.After!.IsSelected.Should().BeTrue();
+        result.OutcomeVerified.Should().BeNull();
+        result.Warnings.Should().ContainSingle().Which.Should().Contain("'Double Click'");
+    }
+
     [Fact]
     public async Task Invoke_ThroughTheDefaultAction_ThatOpensAWindow_IsNotSaidToHaveDoneNothing()
     {
-        // Arrange - a selected row whose default action opens its properties: the row's own state stays as it was
+        // Arrange - a row that is not selected, whose default action opens its properties and leaves it unselected: the
+        // row's own state says nothing happened, the new window says something did
         var legacy = new FakeLegacyPattern("Double Click");
-        var row = RefOf(new FakeUiaNode("ListItem", "report.docx") { ActionPatterns = ["SelectionItem"], ProcessId = Pid, OtherPatterns = UiaPatterns.LegacyIAccessible }
-            .WithPattern<IUiaSelectionItemPattern>(new FakeSelectionItemPattern(true))
-            .WithPattern<IUiaLegacyIAccessiblePattern>(legacy));
+        var row = RefOf(Row(selected: false, legacy));
         var dialog = new OpenedWindow(0x7001, "Properties", "#32770", Pid, "app");
         _probe.Setup(p => p.OpenedSince(It.IsAny<AppWindowSnapshot>())).Returns(new AppWindowsOpened([dialog], []));
 
@@ -694,8 +763,248 @@ public sealed class ElementActionServiceTests : IDisposable
         // Assert - the new window shows that the action did something
         result.Success.Should().BeTrue(result.Error);
         result.OpenedPopup.Should().Be(dialog);
+        result.After!.IsSelected.Should().BeFalse();
         result.OutcomeVerified.Should().BeNull();
         result.Warnings.Should().NotContain(w => w.Contains("may have done nothing"));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Invoke_ThroughTheDefaultAction_IsNotReadAgain_OnceAWindowOpened(int windowThereAtRead)
+    {
+        // Arrange - the row's state never changes; the window the action opens is there at the first read, or at the second
+        var legacy = new FakeLegacyPattern("Double Click");
+        var node = Row(selected: false, legacy);
+        var readsAfterTheAction = 0;
+        var row = RefOf(node);
+        node.OnRead = () => readsAfterTheAction += legacy.DefaultActions;
+        var dialog = new OpenedWindow(0x7001, "Properties", "#32770", Pid, "app");
+        _probe.Setup(p => p.OpenedSince(It.IsAny<AppWindowSnapshot>()))
+            .Returns(() => readsAfterTheAction >= windowThereAtRead ? new AppWindowsOpened([dialog], []) : AppWindowsOpened.None);
+
+        // Act
+        var result = await ActAsync(row, ElementActionKind.Invoke);
+
+        // Assert - a further read could only come out the same way: the result is null whatever the row's state is
+        readsAfterTheAction.Should().Be(windowThereAtRead, "each further read waits for the settle delay first");
+        result.OpenedPopup.Should().Be(dialog);
+        result.OutcomeVerified.Should().BeNull();
+        result.Warnings.Should().NotContain(w => w.Contains("may have done nothing"));
+    }
+
+    [Fact]
+    public async Task Invoke_ThroughTheDefaultAction_ThatChangesNothing_IsReadAsOftenAsAnyOtherAction()
+    {
+        // Arrange
+        var legacy = new FakeLegacyPattern("Double Click");
+        var node = Row(selected: false, legacy);
+        var readsAfterTheAction = 0;
+        var row = RefOf(node);
+        node.OnRead = () => readsAfterTheAction += legacy.DefaultActions;
+
+        // Act
+        var result = await ActAsync(row, ElementActionKind.Invoke);
+
+        // Assert - the state may still change, so every attempt is made before the result says it did not
+        readsAfterTheAction.Should().Be(ElementActionService.VerifyAttempts);
+        result.OutcomeVerified.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Invoke_ThroughTheTogglePattern_WhoseStateDoesNotChange_IsNotVerified_EvenWhenAWindowOpened()
+    {
+        // Arrange - a toggle that did not toggle did not do what was asked, whatever opened: a window answers only for the
+        // MSAA default action, which promises no state
+        var toggle = new FakeCyclingTogglePattern(UiaToggleState.Off) { Stuck = true };
+        var pencil = RefOf(ToggleButton(toggle));
+        var flyout = new OpenedWindow(0x7002, "", "Popup", Pid, "app");
+        _probe.Setup(p => p.OpenedSince(It.IsAny<AppWindowSnapshot>())).Returns(new AppWindowsOpened([], [flyout]));
+
+        // Act
+        var result = await ActAsync(pencil, ElementActionKind.Invoke);
+
+        // Assert
+        result.Method.Should().Be(ElementActionMethod.Toggle);
+        toggle.Toggles.Should().Be(1);
+        result.OpenedPopup.Should().Be(flyout);
+        result.OutcomeVerified.Should().BeFalse();
+        result.Warnings.Should().Contain(w => w.Contains("does not show its effect"))
+            .And.NotContain(w => w.Contains("may have done nothing"));
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    public async Task Invoke_ThroughTheTogglePattern_WhoseStateUpdatesLate_IsVerifiedOnALaterRead(int staleReads, bool verified)
+    {
+        // Arrange - Chromium and Electron toggle asynchronously: the old state is reported for a while
+        var toggle = new FakeCyclingTogglePattern(UiaToggleState.Off) { StaleReads = staleReads };
+        var pencil = RefOf(ToggleButton(toggle));
+
+        // Act
+        var result = await ActAsync(pencil, ElementActionKind.Invoke);
+
+        // Assert - one toggle; the state is read up to VerifyAttempts times
+        ElementActionService.VerifyAttempts.Should().Be(3);
+        result.Method.Should().Be(ElementActionMethod.Toggle);
+        toggle.Toggles.Should().Be(1);
+        result.After!.ToggleState.Should().Be(verified ? UiaToggleState.On : UiaToggleState.Off);
+        result.OutcomeVerified.Should().Be(verified);
+        result.Warnings!.Any(w => w.Contains("does not show its effect")).Should().Be(!verified);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Invoke_ThroughTheTogglePattern_WhoseStateCouldNotBeRead_IsNotVerifiedEitherWay(bool readBefore, bool readAfter)
+    {
+        // Arrange - the provider fails the read of the toggle state before the toggle, after it, or both times
+        var failure = new InvalidOperationException("The provider failed the call.");
+        var toggle = new FakeCyclingTogglePattern(UiaToggleState.Off) { ReadFailure = readBefore ? null : failure };
+        var node = ToggleButton(toggle);
+        var pencil = RefOf(node);
+        node.OnRead = () => toggle.ReadFailure = (toggle.Toggles == 0 ? readBefore : readAfter) ? null : failure;
+
+        // Act
+        var result = await ActAsync(pencil, ElementActionKind.Invoke);
+
+        // Assert - a state that was not read is not a state that changed, nor one that stayed
+        result.Success.Should().BeTrue(result.Error);
+        result.Method.Should().Be(ElementActionMethod.Toggle);
+        toggle.Toggles.Should().Be(1);
+        result.Before!.ToggleState.Should().Be(readBefore ? UiaToggleState.Off : null);
+        result.After!.ToggleState.Should().Be(readAfter ? UiaToggleState.On : null);
+        result.OutcomeVerified.Should().BeNull();
+        result.Warnings.Should().ContainSingle().Which.Should().Contain("Toggle pattern");
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Click_OnACheckBox_WhoseStateCouldNotBeRead_IsNotVerifiedEitherWay(bool readBefore, bool readAfter)
+    {
+        // Arrange
+        var failure = new InvalidOperationException("The provider failed the call.");
+        var toggle = new FakeCyclingTogglePattern(UiaToggleState.Off) { ReadFailure = readBefore ? null : failure };
+        var node = CheckBox(toggle);
+        var box = RefOf(node);
+        node.OnRead = () => toggle.ReadFailure = (toggle.Toggles == 0 ? readBefore : readAfter) ? null : failure;
+
+        // Act
+        var result = await ActAsync(box, ElementActionKind.Click);
+
+        // Assert
+        result.Success.Should().BeTrue(result.Error);
+        result.Method.Should().Be(ElementActionMethod.Toggle);
+        toggle.Toggles.Should().Be(1);
+        result.Before!.ToggleState.Should().Be(readBefore ? UiaToggleState.Off : null);
+        result.After!.ToggleState.Should().Be(readAfter ? UiaToggleState.On : null);
+        result.OutcomeVerified.Should().BeNull();
+        result.Warnings.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Click_ThroughExpandCollapse_WhoseStateCouldNotBeReadAfterwards_IsNotVerifiedEitherWay()
+    {
+        // Arrange - the state is read before (click chooses expand or collapse by it), and the read after fails
+        var expand = new FakeExpandCollapsePattern(UiaExpandCollapseState.Collapsed);
+        var node = new FakeUiaNode("SplitButton", "Paste") { ActionPatterns = ["ExpandCollapse"], ProcessId = Pid }
+            .WithPattern<IUiaExpandCollapsePattern>(expand);
+        var split = RefOf(node);
+        node.OnRead = () => expand.ReadFailure = _runner.Runs > 0 ? new InvalidOperationException("The provider failed the call.") : null;
+
+        // Act
+        var result = await ActAsync(split, ElementActionKind.Click);
+
+        // Assert
+        result.Success.Should().BeTrue(result.Error);
+        result.Method.Should().Be(ElementActionMethod.ExpandCollapse);
+        result.Before!.ExpandCollapseState.Should().Be(UiaExpandCollapseState.Collapsed);
+        result.After!.ExpandCollapseState.Should().BeNull();
+        result.OutcomeVerified.Should().BeNull();
+        result.Warnings.Should().BeNull();
+    }
+
+    /// <summary>A tree item without Invoke: SelectionItem and ExpandCollapse, and the MSAA default action <paramref name="legacy"/> is.</summary>
+    private static FakeUiaNode TreeItem(FakeSelectionItemPattern selection, FakeExpandCollapsePattern expand, FakeLegacyPattern legacy) =>
+        new FakeUiaNode("TreeItem", "Documents")
+            {
+                ActionPatterns = ["SelectionItem", "ExpandCollapse"], ProcessId = Pid, OtherPatterns = UiaPatterns.LegacyIAccessible
+            }
+            .WithPattern<IUiaSelectionItemPattern>(selection)
+            .WithPattern<IUiaExpandCollapsePattern>(expand)
+            .WithPattern<IUiaLegacyIAccessiblePattern>(legacy);
+
+    [Theory]
+    // One of the two states changed: verified, whichever it is and whatever the other is
+    [InlineData(false, UiaExpandCollapseState.Collapsed, false, UiaExpandCollapseState.Expanded, true)]
+    [InlineData(true, UiaExpandCollapseState.Collapsed, true, UiaExpandCollapseState.Expanded, true)]
+    [InlineData(false, UiaExpandCollapseState.Collapsed, true, UiaExpandCollapseState.Collapsed, true)]
+    [InlineData(true, UiaExpandCollapseState.Collapsed, false, UiaExpandCollapseState.Collapsed, true)]
+    // Neither changed
+    [InlineData(false, UiaExpandCollapseState.Collapsed, false, UiaExpandCollapseState.Collapsed, false)]
+    // A selection that was there before and after says nothing; the expand state beside it still does
+    [InlineData(true, UiaExpandCollapseState.Collapsed, true, UiaExpandCollapseState.Collapsed, false)]
+    // A leaf node's expand state says nothing; the selection beside it still does, unless it was there before and after
+    [InlineData(false, UiaExpandCollapseState.LeafNode, false, UiaExpandCollapseState.LeafNode, false)]
+    [InlineData(false, UiaExpandCollapseState.LeafNode, true, UiaExpandCollapseState.LeafNode, true)]
+    [InlineData(true, UiaExpandCollapseState.LeafNode, true, UiaExpandCollapseState.LeafNode, null)]
+    // A leaf node on one side only is a change
+    [InlineData(false, UiaExpandCollapseState.LeafNode, false, UiaExpandCollapseState.Collapsed, true)]
+    [InlineData(true, UiaExpandCollapseState.LeafNode, true, UiaExpandCollapseState.Expanded, true)]
+    [InlineData(true, UiaExpandCollapseState.Expanded, true, UiaExpandCollapseState.LeafNode, true)]
+    public async Task Invoke_ThroughTheDefaultAction_OfAnElementWithTwoStates_ComparesEachOfThem(
+        bool selected, UiaExpandCollapseState expandState, bool selectedAfter, UiaExpandCollapseState expandStateAfter, bool? verified)
+    {
+        // Arrange - the default action leaves the tree item in the state after
+        var selection = new FakeSelectionItemPattern(selected);
+        var expand = new FakeExpandCollapsePattern(expandState);
+        var legacy = new FakeLegacyPattern("Expand")
+        {
+            OnDefaultAction = () => (selection.IsSelected, expand.ExpandCollapseState) = (selectedAfter, expandStateAfter)
+        };
+        var item = RefOf(TreeItem(selection, expand, legacy));
+
+        // Act
+        var result = await ActAsync(item, ElementActionKind.Invoke);
+
+        // Assert
+        result.Success.Should().BeTrue(result.Error);
+        result.Method.Should().Be(ElementActionMethod.LegacyIAccessible);
+        legacy.DefaultActions.Should().Be(1);
+        result.Before!.IsSelected.Should().Be(selected);
+        result.Before.ExpandCollapseState.Should().Be(expandState);
+        result.After!.IsSelected.Should().Be(selectedAfter);
+        result.After.ExpandCollapseState.Should().Be(expandStateAfter);
+        result.OutcomeVerified.Should().Be(verified);
+        result.Warnings!.Any(w => w.Contains("may have done nothing")).Should().Be(verified == false);
+    }
+
+    [Fact]
+    public async Task Click_ThroughTheDefaultAction_OfALeafNode_ThatHasAnExpandStateAfterwards_IsVerified()
+    {
+        // Arrange - click uses the default action of an element with ExpandCollapse only when it is a leaf; a tree item that
+        // loads its children when it is opened is a leaf before and expanded after
+        var expand = new FakeExpandCollapsePattern(UiaExpandCollapseState.LeafNode);
+        var legacy = new FakeLegacyPattern("Double Click") { OnDefaultAction = expand.Expand };
+        var folder = RefOf(new FakeUiaNode("TreeItem", "Archive") { ActionPatterns = ["ExpandCollapse"], ProcessId = Pid, OtherPatterns = UiaPatterns.LegacyIAccessible }
+            .WithPattern<IUiaExpandCollapsePattern>(expand)
+            .WithPattern<IUiaLegacyIAccessiblePattern>(legacy));
+
+        // Act
+        var result = await ActAsync(folder, ElementActionKind.Click);
+
+        // Assert
+        result.Method.Should().Be(ElementActionMethod.LegacyIAccessible);
+        legacy.DefaultActions.Should().Be(1);
+        result.Before!.ExpandCollapseState.Should().Be(UiaExpandCollapseState.LeafNode);
+        result.After!.ExpandCollapseState.Should().Be(UiaExpandCollapseState.Expanded);
+        result.OutcomeVerified.Should().BeTrue();
+        result.Warnings.Should().ContainSingle().Which.Should().Contain("'Double Click'");
     }
 
     [Fact]
