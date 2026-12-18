@@ -216,8 +216,10 @@ public sealed record DesktopElements(
     public IReadOnlyList<ElementStamp?>? Stamps { get; init; }
 
     /// <summary>
-    /// A comparison read only: the number of levels the walk reads below a window, when it listed an element at the last of
-    /// them, whose children it never reads; null otherwise. A change deeper than that cannot be seen. Never serialized.
+    /// A comparison read only: the number of levels the walk reads below a window, when an element on screen at the last of
+    /// them, in the window or a popup, has a child, which the walk never reads, or may have one (it could not be asked:
+    /// <see cref="UIElementResult.CutAtDepth"/>); null otherwise, as when that level holds only leaves. A change deeper
+    /// than that cannot be seen. Never serialized.
     /// </summary>
     [JsonIgnore]
     public int? DepthLimit { get; init; }

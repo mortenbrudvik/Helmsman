@@ -23,7 +23,12 @@ namespace Helmsman.Services;
 /// </remarks>
 public sealed class DesktopStateService : IDesktopStateService
 {
-    /// <summary>How deep the elements walk reads: the deepest get_ui_elements allows. maxElements and the deadline bound it.</summary>
+    /// <summary>
+    /// How deep the elements walk reads: the deepest get_ui_elements allows. maxElements and the deadline bound it. A
+    /// comparison read then asks the elements at that level for a first child, at most
+    /// <see cref="UIElementService.MaxDepthProbes"/> of them in each walk (the window's and each popup's) and within the
+    /// same deadline, to say whether anything lies deeper (<see cref="DesktopElements.DepthLimit"/>).
+    /// </summary>
     public const int MaxDepth = 10;
 
     /// <summary>The tool whose absence (a toolset, an exclusion or read-only mode the user chose) turns the capture off.</summary>
@@ -431,7 +436,8 @@ public sealed class DesktopStateService : IDesktopStateService
         UIElementTruncationReason? reason = null;
         var popupBudget = popups.Count > 0 ? Math.Max(1, request.MaxElements / PopupShareDivisor) : 0;
 
-        // A comparison read keeps each line's stamp, in the order of the lines, and whether a walk met an element at its last level
+        // A comparison read keeps each line's stamp, in the order of the lines, and whether a walk found, or could not rule
+        // out, elements below its last level
         var stamps = request.ForComparison ? new List<ElementStamp?>() : null;
         var cut = false;
 
@@ -466,8 +472,8 @@ public sealed class DesktopStateService : IDesktopStateService
                 continue;
             }
 
-            // A walk that listed nothing may still have stopped at the depth limit or at its own limit, past which the popup's
-            // controls may lie
+            // A walk that listed nothing may still have elements below its last level, or have stopped at its own limit,
+            // past which the popup's controls may lie
             cut |= read.CutAtDepth;
             if (read.Truncated)
             {
@@ -560,7 +566,8 @@ public sealed class DesktopStateService : IDesktopStateService
     }
 
     /// <summary>
-    /// A comparison read's elements with their stamps, and the depth of the walks when one met an element at its last level.
+    /// A comparison read's elements with their stamps, and the depth of the walks when one found, or could not rule out,
+    /// elements below its last level.
     /// </summary>
     private static DesktopElements Stamped(DesktopElements elements, List<ElementStamp?>? stamps, bool cut) =>
         stamps == null ? elements : elements with { Stamps = stamps, DepthLimit = cut ? MaxDepth : null };

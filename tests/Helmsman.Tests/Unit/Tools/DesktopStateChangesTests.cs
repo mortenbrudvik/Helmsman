@@ -1034,6 +1034,100 @@ public class DesktopStateChangesTests
         Assert.Null(changes.Warning);
     }
 
+    /// <summary>A comparison read of <see cref="Form"/> with one stamp per line, in which a walk found elements below its last level.</summary>
+    private static DesktopState CutForm(params ElementStamp?[] stamps)
+    {
+        var read = Stamped(Form, stamps);
+        return read with { Elements = read.Elements! with { DepthLimit = 10 } };
+    }
+
+    [Fact]
+    public void Compare_AReadCutAtTheDepthLimit_TheElementActedOnReadAndTheSame_SaysSo_AndStaysUnknown()
+    {
+        // element_action toggled a checkbox that both reads hold with its state: that much was seen, the rest was not.
+        // Only what a read compares is claimed: its caret, selection in text and scroll position are not read
+        var cut = CutForm(new(), new(), new(), new(ToggleState: 1));
+
+        var changes = DesktopStateChanges.Compare(cut, cut, beforeWindowGone: false, actedOn: "w1e4");
+        var onlyAfter = DesktopStateChanges.Compare(Stamped(Form, new(), new(), new(), new(ToggleState: 1)), cut,
+            beforeWindowGone: false, actedOn: "w1e4");
+
+        Assert.Null(changes.Changed);
+        Assert.Equal(
+            "changed is null: nothing differs, and the element acted on was read and shows no change in what the read compares, " +
+            "but the read stops at 10 levels below the window, so a change to an element deeper than that cannot be seen.",
+            changes.Warning);
+        Assert.Null(onlyAfter.Changed);
+        Assert.Equal(changes.Warning, onlyAfter.Warning);
+    }
+
+    [Fact]
+    public void Compare_AReadCutAtTheDepthLimit_TheElementActedOnMoved_ClaimsNothingAboutIt()
+    {
+        // Bounds that differ are counted as a move, not as a change: the element is not as it was, so nothing is said of it
+        var moved = Form.Replace("@10,70 80x20", "@10,74 80x20", StringComparison.Ordinal);
+        var before = CutForm(new(), new(), new(), new(ToggleState: 1));
+        var after = Stamped(moved, new(), new(), new(), new(ToggleState: 1));
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false, actedOn: "w1e4");
+        var another = DesktopStateChanges.Compare(before, after, beforeWindowGone: false, actedOn: "w1e3");
+
+        Assert.Null(changes.Changed);
+        Assert.Equal(1, changes.Moved);
+        Assert.Equal(DepthUnseen, changes.Warning);
+        Assert.Contains("the element acted on was read and shows no change in what the read compares", another.Warning,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Compare_AReadCutAtTheDepthLimit_TheElementActedOnInNeitherRead_SaysThat_InOneWarning()
+    {
+        var cut = CutForm(new(), new(), new(), new());
+
+        var changes = DesktopStateChanges.Compare(cut, cut, beforeWindowGone: false, actedOn: "w1e9");
+
+        Assert.Null(changes.Changed);
+        Assert.Equal(
+            "changed is null: nothing differs, but the element acted on is not among the elements read (the read stops at 10 " +
+            "levels below the window, and it may lie deeper), so a change to it cannot be seen.", changes.Warning);
+    }
+
+    [Fact]
+    public void Compare_AReadCutAtTheDepthLimit_TheElementActedOnNotWhollyRead_ClaimsNothingAboutIt()
+    {
+        // A password field's value is never read; states one read did not hold are not compared; a pane whose text only the
+        // Text pattern shows, with no text line inside it, is not read
+        var password = CutForm(new(), new() { IsPassword = true }, new(), new());
+        var statesUnread = CutForm(new(), new(StatesRead: false), new(), new());
+        var textUnread = CutForm(new(), new() { TextUnread = true }, new(), new());
+
+        foreach (var cut in new[] { password, statesUnread, textUnread })
+        {
+            var changes = DesktopStateChanges.Compare(cut, cut, beforeWindowGone: false, actedOn: "w1e2");
+
+            Assert.Null(changes.Changed);
+            Assert.Equal(DepthUnseen, changes.Warning);
+        }
+    }
+
+    [Fact]
+    public void Compare_AReadCutAtTheDepthLimit_TheElementActedOnChanged_IsAChange()
+    {
+        var before = CutForm(new(), new(), new(), new(ToggleState: 0));
+        var after = CutForm(new(), new(), new(), new(ToggleState: 1));
+
+        var changes = DesktopStateChanges.Compare(before, after, beforeWindowGone: false, actedOn: "w1e4");
+
+        Assert.True(changes.Changed);
+        Assert.Null(changes.Warning);
+        Assert.Equal("w1e4 CheckBox 'Remember' (now on)", changes.Updated);
+    }
+
+    /// <summary>The warning when a walk found elements below its last level, and nothing is said of an element acted on.</summary>
+    private const string DepthUnseen =
+        "changed is null: nothing differs, but the read stops at 10 levels below the window, so a change to an element " +
+        "deeper than that cannot be seen.";
+
     [Fact]
     public void Compare_LongNamesThatDifferOnlyPastTheCut_UpdateTheLine()
     {

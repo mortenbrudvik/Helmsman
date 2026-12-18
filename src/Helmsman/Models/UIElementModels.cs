@@ -172,9 +172,10 @@ public record UIElementResult(
 )
 {
     /// <summary>
-    /// A comparison read only (<see cref="UIElementFilter.ForComparison"/>): true when the walk met an element on screen at
-    /// its last level (<see cref="Depth"/>), whose children it does not read, so elements may lie deeper than it went.
-    /// Never serialized.
+    /// A comparison read only (<see cref="UIElementFilter.ForComparison"/>): true when an element on screen at the walk's
+    /// last level (<see cref="Depth"/>) has a child, which the walk does not read, or when that could not be told (too many
+    /// elements at that level to ask, a call that failed, no time left, a walk cut short or abandoned), so elements lie, or
+    /// may lie, deeper than it went. False when every such element is a leaf. Never serialized.
     /// </summary>
     [JsonIgnore]
     public bool CutAtDepth { get; init; }

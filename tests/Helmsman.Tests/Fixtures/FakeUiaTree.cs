@@ -115,6 +115,7 @@ public sealed class FakeUiaTree : IUiaTree
     {
         var fake = Fake(node);
         _childProbes.Enqueue(fake.Name ?? fake.ControlType);
+        fake.OnChildProbe?.Invoke();
         ThrowIfSet(fake.ChildrenException);
         return fake.Children.Count > 0;
     }
@@ -729,6 +730,9 @@ public sealed class FakeUiaNode : IUiaNode
 
     /// <summary>Runs when the node's children are read, before they are returned.</summary>
     public Action? OnGetChildren { get; set; }
+
+    /// <summary>Runs when the node is asked whether it has a child (<see cref="FakeUiaTree.HasChildren"/>), before it answers.</summary>
+    public Action? OnChildProbe { get; set; }
 
     public FakeUiaNode? Parent { get; private set; }
 

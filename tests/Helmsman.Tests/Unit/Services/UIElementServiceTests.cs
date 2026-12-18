@@ -420,21 +420,256 @@ public class UIElementServiceTests
 
     [Theory]
     [InlineData(2, true)]
-    [InlineData(3, true)]
+    [InlineData(3, false)]
     [InlineData(4, false)]
-    public async Task GetUIElements_ForComparison_SaysWhenItMetAnElementAtItsLastLevel(int maxDepth, bool cut)
+    public async Task GetUIElements_ForComparison_SaysWhenAnElementAtItsLastLevelHasAChild(int maxDepth, bool cut)
     {
-        // Arrange - the toolbar window's deepest elements are at level 3
+        // Arrange - the toolbar window's deepest elements are at level 3: at level 2 a toolbar and a group hold them
         BuildToolbarWindow();
 
         // Act
+        var plain = await CreateSut().GetUIElementsAsync(Handle, maxDepth, new UIElementFilter(InteractableOnly: true, VisibleOnly: true));
+        var probesOfThePlainRead = _tree.ChildProbes.Count;
         var result = await CreateSut().GetUIElementsAsync(Handle, maxDepth,
             new UIElementFilter(InteractableOnly: true, VisibleOnly: true) { ForComparison = true });
-        var plain = await CreateSut().GetUIElementsAsync(Handle, maxDepth, new UIElementFilter(InteractableOnly: true, VisibleOnly: true));
 
-        // Assert - leaves are not told from containers: that would cost a call per element
+        // Assert - a leaf at the last level hides nothing
         result.CutAtDepth.Should().Be(cut);
         plain.CutAtDepth.Should().BeFalse("only a comparison read says it");
+        probesOfThePlainRead.Should().Be(0, "only a comparison read asks");
+    }
+
+    [Fact]
+    public async Task GetUIElements_ForComparison_AsksEachElementAtTheLastLevelForOneChild_WithoutListingItsLevel()
+    {
+        // Arrange - the buttons at level 3 have no children
+        BuildToolbarWindow();
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle, 3,
+            new UIElementFilter(InteractableOnly: true, VisibleOnly: true) { ForComparison = true });
+
+        // Assert - one call each, after the walk; nothing below the last level is read
+        result.CutAtDepth.Should().BeFalse();
+        result.Truncated.Should().BeFalse();
+        _tree.ChildProbes.Should().Equal("Save", "Open", "OK");
+        _tree.ChildListings.Should().NotContain(["Save", "Open", "OK"]);
+    }
+
+    [Fact]
+    public async Task GetUIElements_ForComparison_StopsAskingAtTheFirstElementWithAChild()
+    {
+        // Arrange - level 2 is the last: A is a leaf, B holds a button, C is never asked
+        Window(Node("Pane", "Host").With(
+            Node("Button", "A"),
+            Node("Pane", "B").With(Node("Button", "B1")),
+            Node("Button", "C")));
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle, 2, new UIElementFilter(InteractableOnly: true) { ForComparison = true });
+
+        // Assert
+        result.CutAtDepth.Should().BeTrue();
+        _tree.ChildProbes.Should().Equal("A", "B");
+        _tree.ReadNodes.Should().NotContain("B1");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetUIElements_ForComparison_WhenAnElementAtTheLastLevelCannotBeAsked_SaysTheReadIsCut(bool timesOut)
+    {
+        // Arrange - the provider fails, or does not answer in time: whether B holds anything is not known
+        var b = Node("Button", "B");
+        b.ChildrenException = timesOut
+            ? new TimeoutException("the provider did not answer")
+            : new System.Runtime.InteropServices.COMException("provider failed");
+        Window(Node("Button", "A"), b, Node("Button", "C"));
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle, 1, new UIElementFilter { ForComparison = true });
+
+        // Assert - unknown counts as cut; the read itself is whole, and nothing more is asked
+        result.Success.Should().BeTrue();
+        result.CutAtDepth.Should().BeTrue();
+        result.Truncated.Should().BeFalse();
+        Shape(result.Elements).Should().Be("A,B,C");
+        _tree.ChildProbes.Should().Equal("A", "B");
+    }
+
+    [Fact]
+    public async Task GetUIElements_ForComparison_AsksOnlySoManyElementsAtTheLastLevel()
+    {
+        // Arrange - as many leaves at the last level as a read asks
+        Window(Enumerable.Range(1, UIElementService.MaxDepthProbes).Select(i => Node("Button", $"B{i}")).ToArray());
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle, 1, new UIElementFilter { ForComparison = true });
+
+        // Assert
+        result.CutAtDepth.Should().BeFalse();
+        _tree.ChildProbes.Should().HaveCount(UIElementService.MaxDepthProbes);
+    }
+
+    [Fact]
+    public async Task GetUIElements_ForComparison_MoreElementsAtTheLastLevelThanItAsks_SaysTheReadIsCut_WithoutAskingAny()
+    {
+        // Arrange - one leaf more than a read asks
+        Window(Enumerable.Range(1, UIElementService.MaxDepthProbes + 1).Select(i => Node("Button", $"B{i}")).ToArray());
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle, 1, new UIElementFilter { ForComparison = true });
+
+        // Assert - not known, so cut; and no call is spent on an answer already given
+        result.CutAtDepth.Should().BeTrue();
+        result.Truncated.Should().BeFalse();
+        result.TotalElementCount.Should().Be(UIElementService.MaxDepthProbes + 1);
+        _tree.ChildProbes.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetUIElements_ForComparison_WhenTheTimeoutPassesWhileItAsks_SaysTheReadIsCut_NotTimedOut()
+    {
+        // Arrange - the deadline passes during the first question
+        using var cts = new CancellationTokenSource();
+        Window(new FakeUiaNode("Button", "A") { OnChildProbe = cts.Cancel }, Node("Button", "B"), Node("Button", "C"));
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle, 1, new UIElementFilter { ForComparison = true },
+            cancellationToken: cts.Token);
+
+        // Assert - every element was read: the read is whole, only what lies deeper is not known
+        result.Success.Should().BeTrue();
+        result.CutAtDepth.Should().BeTrue();
+        result.Truncated.Should().BeFalse();
+        result.TruncationReason.Should().BeNull();
+        Shape(result.Elements).Should().Be("A,B,C");
+        _tree.ChildProbes.Should().Equal("A");
+    }
+
+    [Fact]
+    public async Task GetUIElements_ForComparison_WhenTheTimeoutPassedBeforeItAsks_SaysTheReadIsCut_WithoutAskingAny()
+    {
+        // Arrange - the deadline passes while the last element of the one level is read
+        using var cts = new CancellationTokenSource();
+        Window(Node("Button", "A"), new FakeUiaNode("Button", "B") { OnRead = cts.Cancel });
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle, 1, new UIElementFilter { ForComparison = true },
+            cancellationToken: cts.Token);
+
+        // Assert
+        result.Success.Should().BeTrue();
+        result.CutAtDepth.Should().BeTrue();
+        result.Truncated.Should().BeFalse();
+        Shape(result.Elements).Should().Be("A,B");
+        _tree.ChildProbes.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetUIElements_ForComparison_AWalkTheTimeoutStopped_AsksNothing()
+    {
+        // Arrange - the timeout passes in a level read one element at a time, at the last level
+        using var cts = new CancellationTokenSource();
+        var items = Enumerable.Range(1, UIElementService.CachedLevelLimit + 1)
+            .Select(i => new FakeUiaNode("ListItem", $"I{i}") { OnRead = i == 5 ? cts.Cancel : null })
+            .ToArray();
+        Window(items);
+
+        // Act
+        var result = await CreateSut().GetUIElementsAsync(Handle, 1, new UIElementFilter { ForComparison = true },
+            cancellationToken: cts.Token);
+
+        // Assert - the read says it was cut short; no call is made after the deadline
+        result.TruncationReason.Should().Be(UIElementTruncationReason.Timeout);
+        result.CutAtDepth.Should().BeTrue("what lies below the elements it did read is not known");
+        _tree.ChildProbes.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetUIElements_ForComparison_AWalkAbandonedBeforeItsLastLevelIsAnswered_SaysTheReadIsCut(bool whileItAsks)
+    {
+        // Arrange - a provider stops answering once elements at the last level are read, and the worker abandons the
+        // walk: while the second of them is asked for a child, or in the level itself (read one element at a time)
+        using var worker = new AbandoningUiaWorker();
+        if (whileItAsks)
+        {
+            Window(Node("Button", "B1"), new FakeUiaNode("Button", "B2") { OnChildProbe = worker.Hang }, Node("Button", "B3"));
+        }
+        else
+        {
+            Window(Enumerable.Range(1, UIElementService.CachedLevelLimit + 1)
+                .Select(i => new FakeUiaNode("Button", $"B{i}") { OnRead = i == 3 ? worker.Hang : null })
+                .ToArray());
+        }
+
+        // Act
+        var result = await new UIElementService(_tree, worker, Permissive.Windows, Permissive.TargetPolicy, Permissive.SecurityProbe)
+            .GetUIElementsAsync(Handle, 1, new UIElementFilter { ForComparison = true });
+
+        // Assert - no element at the last level was found to hold a child, but not all of them have said they hold none
+        result.Success.Should().BeTrue(result.Error);
+        result.TruncationReason.Should().Be(UIElementTruncationReason.Timeout);
+        Shape(result.Elements).Should().Be(whileItAsks ? "B1,B2,B3" : "B1,B2");
+        _tree.ChildProbes.Should().Equal(whileItAsks ? ["B1", "B2"] : []);
+        result.CutAtDepth.Should().BeTrue("what lies below the elements it read is not known until each has answered");
+    }
+
+    [Fact]
+    public async Task GetUIElements_ForComparison_APageNotListedForTheDepth_SaysTheReadIsCut_WithoutAskingAny()
+    {
+        // Arrange - a page's host at the last level: the page is listed under it one level down, which the walk does not
+        // read. The host has no child of its own in the tree, so asking it would say nothing lies deeper
+        const nint host = 0x5A0;
+        Window(new FakeUiaNode("Pane", "Web view") { NativeWindowHandle = host }, Node("Button", "Back"));
+        var warmup = new Mock<IAccessibilityWarmup>();
+        warmup.Setup(w => w.FindPages(Handle, It.IsAny<CancellationToken>()))
+            .Returns([new RenderWidgetPage(0x5A1, host, Node("Document", "Page").With(Node("Hyperlink", "More")))]);
+        var sut = new UIElementService(_tree, _worker, Permissive.Windows, Permissive.TargetPolicy, Permissive.SecurityProbe, warmup.Object);
+
+        // Act
+        var result = await sut.GetUIElementsAsync(Handle, 1, new UIElementFilter { ForComparison = true });
+
+        // Assert
+        Shape(result.Elements).Should().Be("Web view,Back");
+        result.CutAtDepth.Should().BeTrue();
+        _tree.ChildProbes.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetUIElements_ForComparison_AChildThatAppearsUnderAnElementAtTheLastLevel_CutsTheNextRead()
+    {
+        // Arrange - a leaf at the last level
+        var leaf = Node("Button", "Menu");
+        Window(Node("Pane", "Host").With(leaf));
+        var filter = new UIElementFilter(InteractableOnly: true) { ForComparison = true };
+        var before = await CreateSut().GetUIElementsAsync(Handle, 2, filter);
+
+        // Act - the act opens something inside it, below the last level
+        leaf.With(Node("MenuItem", "Open"));
+        var after = await CreateSut().GetUIElementsAsync(Handle, 2, filter);
+
+        // Assert - each read asks for itself
+        before.CutAtDepth.Should().BeFalse();
+        after.CutAtDepth.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task GetUIElements_ForComparison_UnderTheManagedEngineToo_AsksTheElementsAtTheLastLevel()
+    {
+        // Arrange - a tree that reads no states (UI Automation 2) still answers whether an element has a child
+        _tree.ReadsStamps = false;
+        BuildToolbarWindow();
+
+        // Act
+        var leaves = await CreateSut().GetUIElementsAsync(Handle, 3, new UIElementFilter(InteractableOnly: true) { ForComparison = true });
+        var containers = await CreateSut().GetUIElementsAsync(Handle, 2, new UIElementFilter(InteractableOnly: true) { ForComparison = true });
+
+        // Assert
+        leaves.CutAtDepth.Should().BeFalse();
+        containers.CutAtDepth.Should().BeTrue();
     }
 
     [Fact]
@@ -443,16 +678,17 @@ public class UIElementServiceTests
         // Arrange - visibleOnly leaves out an offscreen element and all inside it, which is offscreen too
         Window(
             Node("Pane", "Host").With(
-                new FakeUiaNode("Button", "Hidden") { IsOffscreen = true, ActionPatterns = ["Invoke"] }),
+                new FakeUiaNode("Button", "Hidden") { IsOffscreen = true, ActionPatterns = ["Invoke"] }.With(Node("Text", "Inside"))),
             Node("Edit", "Name"));
 
         // Act
         var result = await CreateSut().GetUIElementsAsync(Handle, 2,
             new UIElementFilter(InteractableOnly: true, VisibleOnly: true) { ForComparison = true });
 
-        // Assert
+        // Assert - it is not asked for a child either
         result.DepthReached.Should().Be(2);
         result.CutAtDepth.Should().BeFalse();
+        _tree.ChildProbes.Should().BeEmpty();
     }
 
     [Fact]

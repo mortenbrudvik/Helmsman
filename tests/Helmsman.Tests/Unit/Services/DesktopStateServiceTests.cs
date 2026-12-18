@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Helmsman.Infrastructure;
+using Helmsman.Tools;
 
 namespace Helmsman.Tests.Unit.Services;
 
@@ -280,7 +281,7 @@ public class DesktopStateServiceTests
     [InlineData(false, false, null)]
     [InlineData(true, false, 10)]
     [InlineData(false, true, 10)]
-    public async Task AComparisonRead_SaysWhenAWalkMetAnElementAtItsLastLevel(bool windowCut, bool popupCut, int? depthLimit)
+    public async Task AComparisonRead_SaysWhenAWalkFoundElementsBelowItsLastLevel(bool windowCut, bool popupCut, int? depthLimit)
     {
         // Arrange - a dialog of the window open in front, read before the window
         const nint dialog = 0x2B0C;
@@ -305,6 +306,129 @@ public class DesktopStateServiceTests
         compared.Elements!.DepthLimit.Should().Be(depthLimit);
         plain.Elements!.DepthLimit.Should().BeNull("only a comparison read says it");
         JsonSerializer.Serialize(compared, ToolJson.SerializerOptions).Should().NotContain("epthLimit");
+    }
+
+    /// <summary>
+    /// <paramref name="deepest"/> at the last level the elements walk reads (<see cref="DesktopStateService.MaxDepth"/>), inside
+    /// nested panes under <paramref name="top"/>.
+    /// </summary>
+    private static FakeUiaNode AtTheLastLevel(FakeUiaNode top, params FakeUiaNode[] deepest)
+    {
+        var parent = top;
+        for (var level = 1; level < DesktopStateService.MaxDepth; level++)
+        {
+            var pane = new FakeUiaNode("Pane", $"Level {level}");
+            parent.With(pane);
+            parent = pane;
+        }
+
+        parent.With(deepest);
+        return top;
+    }
+
+    /// <summary>The service over the real elements walk of <paramref name="tree"/>, with no popup, and nothing focused.</summary>
+    private DesktopStateService OverTheRealWalk(FakeUiaTree tree, INativeWindowWrapper? native = null)
+    {
+        _inspection.Setup(i => i.GetFocusedElementAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FocusedElementResult(false, null, null, null, null, null, 1, "No element has keyboard focus.",
+                UIElementErrorCode.ElementNotFound));
+        _popups.Setup(p => p.GetActivePopupsAsync(It.IsAny<nint>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>(), It.IsAny<TimeSpan?>()))
+            .ReturnsAsync((nint window, TimeSpan _, CancellationToken _, TimeSpan? _) =>
+                new ActivePopupsResult(true, window, "notes.txt - Notepad", true, [], 1));
+        return new DesktopStateService(_windows.Object, _session, _input, _inspection.Object,
+            new UIElementService(tree, new UiaWorker(), native ?? Permissive.Windows, Permissive.TargetPolicy, Permissive.SecurityProbe),
+            _popups.Object, _screenshots.Object, _policy, _security.Object);
+    }
+
+    [Theory]
+    [InlineData(false, false, null)]
+    [InlineData(true, false, 10)]
+    [InlineData(false, true, 10)]
+    public async Task AComparisonRead_OverTheRealWalk_IsCutOnlyByAnElementAtTheLastLevelThatHasAChild_InAPopupAsInTheWindow(
+        bool windowHoldsMore, bool popupHoldsMore, int? depthLimit)
+    {
+        // Arrange - a window and its dialog in front, each with an icon at the last level the walk reads, a leaf unless it
+        // holds more
+        var dialogHandle = (nint)0x1A0C00;
+        var native = new Mock<INativeWindowWrapper>();
+        foreach (var handle in new[] { Notepad, dialogHandle })
+        {
+            native.Setup(w => w.IsWindow(handle)).Returns(true);
+            native.Setup(w => w.RespondsWithin(handle, It.IsAny<uint>())).Returns(true);
+        }
+
+        native.Setup(w => w.GetWindow(dialogHandle, 4)).Returns(Notepad);
+        var windowIcon = new FakeUiaNode("Image", "Brush");
+        var dialogIcon = new FakeUiaNode("Image", "Folder");
+        if (windowHoldsMore)
+        {
+            windowIcon.With(new FakeUiaNode("Text", "Below"));
+        }
+
+        if (popupHoldsMore)
+        {
+            dialogIcon.With(new FakeUiaNode("Text", "Below"));
+        }
+
+        var tree = new FakeUiaTree()
+            .WithWindow(Notepad, AtTheLastLevel(new FakeUiaNode("Window", "notes.txt - Notepad"), windowIcon))
+            .WithWindow(dialogHandle, AtTheLastLevel(new FakeUiaNode("Window", "Save As") { NativeWindowHandle = dialogHandle }, dialogIcon));
+        _popups.Setup(p => p.IsInForeground(Notepad)).Returns(true);
+        _popups.Setup(p => p.GetPopupList(Notepad)).Returns(new PopupList(
+            [new PopupWindow(dialogHandle, PopupKind.Dialog, "Save As", "#32770", 4242, Notepad, PopupRelation.Owned, null, false)], false));
+        var sut = OverTheRealWalk(tree, native.Object);
+        var include = new HashSet<DesktopStateSection> { DesktopStateSection.Elements };
+
+        // Act
+        var (compared, _) = await sut.GetStateAsync(Request(window: Notepad, include: include) with { ForComparison = true },
+            CancellationToken.None);
+        var probes = tree.ChildProbes.ToList();
+        var (plain, _) = await sut.GetStateAsync(Request(window: Notepad, include: include), CancellationToken.None);
+
+        // Assert - each walk asks its own icon, and only a comparison read asks
+        compared.Errors.Should().BeNull();
+        compared.Elements!.Truncated.Should().BeFalse();
+        compared.Elements.DepthLimit.Should().Be(depthLimit);
+        probes.Should().BeEquivalentTo(["Folder", "Brush"]);
+        plain.Elements!.DepthLimit.Should().BeNull();
+        tree.ChildProbes.Should().HaveCount(probes.Count, "a plain read asks nothing");
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, null)]
+    public async Task ObserveChanges_OverTheRealWalk_AnActThatDidNothing_IsUnchanged_UnlessAnElementAtTheLastLevelHoldsMore(
+        bool holdsMore, bool? changed)
+    {
+        // Arrange - a ribbon whose icons lie at the last level the walk reads, as Paint's do: 23 leaves
+        var icons = Enumerable.Range(1, 23).Select(i => new FakeUiaNode("Image", $"Icon {i}")).ToArray();
+        if (holdsMore)
+        {
+            icons[^1].With(new FakeUiaNode("Text", "Below"));
+        }
+
+        var tree = new FakeUiaTree().WithWindow(Notepad, AtTheLastLevel(
+            new FakeUiaNode("Window", "notes.txt - Notepad").With(new FakeUiaNode("Button", "Save") { ActionPatterns = ["Invoke"] }), icons));
+        var sut = OverTheRealWalk(tree);
+
+        // Act - the act changes nothing
+        var before = await ActionObservation.BeforeAsync(ObserveMode.Changes, Notepad, sut, CancellationToken.None);
+        var result = await ActionObservation.ResultAsync(new TypeTextResult(true, 1, 1), true, Notepad, false, ObserveMode.Changes,
+            (r, s) => r with { Observed = s }, sut, _windows.Object, CancellationToken.None, before,
+            (r, c) => r with { Changes = c });
+
+        // Assert - leaves at the last level hide nothing: unchanged after the second look, three reads of 23 questions
+        var changes = result.Payload<TypeTextResult>().Changes!;
+        changes.Changed.Should().Be(changed);
+        if (holdsMore)
+        {
+            changes.Warning.Should().Contain("the read stops at 10 levels below the window");
+        }
+        else
+        {
+            changes.Warning.Should().BeNull();
+            tree.ChildProbes.Should().HaveCount(3 * 23);
+        }
     }
 
     [Theory]

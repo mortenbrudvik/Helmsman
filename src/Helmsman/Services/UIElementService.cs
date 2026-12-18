@@ -40,6 +40,11 @@ namespace Helmsman.Services;
 /// be read. To tell, the elements still waiting are asked for a first child (<see cref="IUiaTree.HasChildren"/>, one
 /// element at most each, however wide its level) until one has one, at most <see cref="MaxChildProbes"/> of them; when
 /// that cannot be told (more are waiting, the timeout, a failing call), it is assumed.</item>
+/// <item>A comparison read (<see cref="UIElementFilter.ForComparison"/>) also says whether anything lies below its last
+/// level (<see cref="UIElementResult.CutAtDepth"/>): once the walk is done, the elements on screen at that level are asked
+/// for a first child in the same way, until one has one, at most <see cref="MaxDepthProbes"/> of them; when that cannot be
+/// told (more of them, the timeout, a failing call, a walk cut short or abandoned, a page not listed), it is assumed. No
+/// other read asks.</item>
 /// <item>An element that cannot be read is skipped and counted, and the walk goes on with its
 /// siblings. An element whose interaction properties cannot be read (interactableOnly) is left out
 /// and counted too, but the elements inside it are still walked. A timeout ends the walk and returns
@@ -106,6 +111,19 @@ public class UIElementService : IUIElementService
     /// assumed left unread.
     /// </summary>
     public const int MaxChildProbes = 32;
+
+    /// <summary>
+    /// How many elements at its last level one walk of a comparison read asks for a child, one call each; with more of
+    /// them there, it asks none and assumes something lies deeper. The bound is per walk: get_desktop_state walks the
+    /// window and each popup on their own (<see cref="DesktopStateService"/>).
+    /// </summary>
+    /// <remarks>
+    /// Enough for a toolbar or ribbon whose icons lie at the last level (Paint's has 23 such leaves) with room to spare,
+    /// and a bound on what a walk adds: at most this many calls for one element each, where the walk itself makes a call
+    /// or two per container. A last level with more elements on screen than this is as a rule content that goes on below
+    /// it (a web page, a grid), where asking would only confirm it.
+    /// </remarks>
+    public const int MaxDepthProbes = 64;
 
     /// <summary>How long the hung-window check waits for the window to answer a message.</summary>
     public const uint RespondTimeoutMs = UiaTargets.RespondTimeoutMs;
@@ -641,6 +659,20 @@ public class UIElementService : IUIElementService
         private volatile bool _cutAtDepth;
 
         /// <summary>
+        /// A comparison read only: an element was met on screen at the last level, and not every one of them has said that
+        /// it has no child. Set with the first of them (<see cref="Visit"/>) and cleared only when
+        /// <see cref="ProbeLastLevel"/> has asked them all, so a walk that ends anywhere between the two, by an exception or
+        /// abandoned by its worker, still says that something may lie deeper (<see cref="CutAtDepth"/>).
+        /// </summary>
+        private volatile bool _depthUnanswered;
+
+        /// <summary>
+        /// A comparison read only: the elements met on screen at the last level, to be asked for a child once the walk is
+        /// done (<see cref="ProbeLastLevel"/>); never more than <see cref="MaxDepthProbes"/>. Used on the walk's thread only.
+        /// </summary>
+        private readonly List<IUiaNode> _atLastLevel = [];
+
+        /// <summary>
         /// Elements, or lists of children, that could not be read, and the elements and pages of another process left out
         /// unread for the target policy (<see cref="ForeignElements"/>).
         /// </summary>
@@ -695,16 +727,27 @@ public class UIElementService : IUIElementService
         public bool TimedOut => _timedOut;
 
         /// <summary>
-        /// A comparison read only: the walk met an element at its last level that visibleOnly did not leave out, whose children
-        /// it does not read. Whether it has any is not asked (a call per element); a leaf counts too.
+        /// A comparison read only: an element at the walk's last level that visibleOnly did not leave out has a child, which
+        /// the walk does not read, or whether one has could not be told (<see cref="ProbeLastLevel"/>). Leaves alone at
+        /// that level do not set it. True from the first such element met until each of them has said that it has no child,
+        /// so it is never false for a walk that did not get that far. Runs on either thread.
         /// </summary>
-        public bool CutAtDepth => _cutAtDepth;
+        public bool CutAtDepth => _cutAtDepth || _depthUnanswered;
 
         /// <summary>The walk stopped at maxElements with elements left unread (or, when that could not be told, perhaps).</summary>
         public bool StoppedAtMaxElements => _capReached && _leftUnread;
 
-        /// <summary>Walks the subtree of the window (<paramref name="windowHandle"/>), level by level.</summary>
+        /// <summary>
+        /// Walks the subtree of the window (<paramref name="windowHandle"/>), level by level, and then, in a comparison
+        /// read, asks whether anything lies below the last level.
+        /// </summary>
         public void Run(IUiaNode window, nint windowHandle)
+        {
+            ReadLevels(window, windowHandle);
+            ProbeLastLevel();
+        }
+
+        private void ReadLevels(IUiaNode window, nint windowHandle)
         {
             ReadChildren(_root, window, level: 1, isWindow: true, TakePages(windowHandle));
             while (true)
@@ -733,6 +776,61 @@ public class UIElementService : IUIElementService
 
                 ReadChildren(next.Parent, next.Node, next.Level, pages: next.Pages);
             }
+        }
+
+        /// <summary>
+        /// A comparison read, once its levels are read: whether an element met on screen at the last level has a child, which
+        /// the walk never reads (<see cref="CutAtDepth"/>). One call per element (a first child, never the whole level), until
+        /// the first with a child, and none once the answer is known. Not known, and so assumed: the walk was cut short (the
+        /// timeout, maxElements), more than <see cref="MaxDepthProbes"/> elements were met there (<see cref="Visit"/>), a
+        /// page found for the window was not listed (it may lie below one of them), the timeout passes while it asks (the
+        /// read stays whole; only this is left unanswered), or a call fails.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="IUiaTree.HasChildren"/> takes no cancellation token, so a call blocked in a provider can outlast the
+        /// deadline and the worker's grace. The worker then abandons the walk and the read comes back truncated by the
+        /// timeout (<see cref="PartialResult"/>), still saying that something may lie deeper, so the comparison's answer
+        /// stays null. The same holds for <see cref="AnyChildLeft"/>.
+        /// </remarks>
+        private void ProbeLastLevel()
+        {
+            if (_cutAtDepth || _atLastLevel.Count == 0)
+            {
+                return;
+            }
+
+            if (_timedOut || StoppedAtMaxElements || pageHosts is { Count: > 0 } || visualPages is { Count: > 0 })
+            {
+                _cutAtDepth = true;
+                return;
+            }
+
+            foreach (var node in _atLastLevel)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    _cutAtDepth = true;
+                    return;
+                }
+
+                try
+                {
+                    if (tree.HasChildren(node))
+                    {
+                        _cutAtDepth = true;
+                        return;
+                    }
+                }
+                catch (Exception)
+                {
+                    // The element is gone or its provider failed or did not answer: whether it holds anything is not known
+                    _cutAtDepth = true;
+                    return;
+                }
+            }
+
+            // Every element at the last level has said that it has no child: only now is nothing known to lie deeper
+            _depthUnanswered = false;
         }
 
         /// <summary>The pages listed under the element of the window <paramref name="host"/>, once, or null when there are none.</summary>
@@ -819,7 +917,9 @@ public class UIElementService : IUIElementService
 
         /// <summary>
         /// The tree read so far, for a walk the worker abandoned: success with truncated=true, or null when no element
-        /// passed the filters yet. Runs on the caller's thread.
+        /// passed the filters yet. In a comparison read it says, as a whole read does, whether an element at the last level
+        /// may hold more (<see cref="CutAtDepth"/>): those met before the walk stopped have not all been asked. Runs on the
+        /// caller's thread.
         /// </summary>
         public UIElementResult? PartialResult(nint windowHandle, Stopwatch stopwatch)
         {
@@ -839,7 +939,10 @@ public class UIElementService : IUIElementService
                     Truncated: true,
                     TruncationReason: UIElementTruncationReason.Timeout,
                     FrameworkId: windowFramework,
-                    OwnedWindows: OwnedWindowHandles);
+                    OwnedWindows: OwnedWindowHandles)
+                {
+                    CutAtDepth = CutAtDepth
+                };
         }
 
         /// <summary>
@@ -1111,10 +1214,20 @@ public class UIElementService : IUIElementService
                     return;
                 }
 
-                if (level >= maxDepth && filter?.ForComparison == true)
+                if (level >= maxDepth && filter?.ForComparison == true && !_cutAtDepth)
                 {
-                    // Listed or not, it may hold elements below the last level, which are never read
-                    _cutAtDepth = true;
+                    // Listed or not, it may hold elements below the last level, which are never read: it is asked for a
+                    // child once the walk is done. More of them than a walk asks are not asked at all
+                    if (_atLastLevel.Count < MaxDepthProbes)
+                    {
+                        _depthUnanswered = true;
+                        _atLastLevel.Add(candidate.Node);
+                    }
+                    else
+                    {
+                        _cutAtDepth = true;
+                        _atLastLevel.Clear();
+                    }
                 }
 
                 included = PassesFilters(candidate, properties, out textOnly);

@@ -227,8 +227,9 @@ public static partial class DesktopStateChanges
             return changes with { Changed = true };
         }
 
-        // A truncated read in which nothing differs may still hide a change past its cap, a read cut at the depth limit one
-        // below it, a window without elements or popups not read any change at all, a popup list cut a change to the popups
+        // A truncated read in which nothing differs may still hide a change past its cap, a read with elements below its last
+        // level one among them (the warning then also says what was seen of an element acted on, which may be one of them),
+        // a window without elements or popups not read any change at all, a popup list cut a change to the popups
         // past it, an element acted on that no line holds a change to it, a focused element with a toggle, selection, expand
         // state or range value that no line holds a change to that state (its value and text have their own rules; a window
         // or pane focused has none to miss), a line whose states one of the reads did not hold a toggle or a value that
@@ -238,7 +239,8 @@ public static partial class DesktopStateChanges
         bool Unlisted(DesktopFocus? at) =>
             at is { HasStates: true } f && InWindow(f) && (f.Ref is not { } focusRef || lines.All(l => l.Ref != focusRef));
         unseen ??= truncated == true ? TruncatedUnseen
-            : (before.Elements?.DepthLimit ?? after.Elements?.DepthLimit) is { } depth ? DepthUnseen(depth)
+            : (before.Elements?.DepthLimit ?? after.Elements?.DepthLimit) is { } depth
+                ? DepthUnseen(depth, actedOn, beforeLines, afterLines)
             : lines.Count == 0 ? EmptyUnseen
             : popupsUnread ? PopupsUnseen
             : before.PopupsCut || after.PopupsCut ? PopupsCutUnseen
@@ -252,10 +254,41 @@ public static partial class DesktopStateChanges
         return unseen != null ? changes with { Changed = null, Warning = unseen } : changes;
     }
 
-    /// <summary>Why nothing differing does not mean that nothing changed: a read stopped at the depth limit.</summary>
-    private static string DepthUnseen(int depth) =>
-        $"changed is null: nothing differs, but the read stops at {depth} levels below the window, so a change to an element " +
-        "deeper than that cannot be seen.";
+    /// <summary>
+    /// Why nothing differing does not mean that nothing changed: a read found, or could not rule out, elements below its last
+    /// level (<see cref="DesktopElements.DepthLimit"/>). With an element acted on (<paramref name="actedOn"/>) it also says
+    /// what the reads saw of it, since the action is the likeliest thing to have changed it: that it was read and shows no
+    /// change in what a read compares (not more: its caret, a selection in its text and its scroll position are not read),
+    /// when both reads hold its line at the same bounds with its states read and it is not a password field or a text never
+    /// read; or that neither read holds it, so it may itself lie deeper. Otherwise nothing is said of it: bounds that differ
+    /// are counted as a move, not a change, but the element is then not as it was. changed stays null in each case: the
+    /// action may have changed an element below the last level.
+    /// </summary>
+    private static string DepthUnseen(int depth, string? actedOn, List<Line> beforeLines, List<Line> afterLines)
+    {
+        var was = actedOn == null ? -1 : beforeLines.FindIndex(l => l.Ref == actedOn);
+        var now = actedOn == null ? -1 : afterLines.FindIndex(l => l.Ref == actedOn);
+        if (actedOn != null && was < 0 && now < 0)
+        {
+            return "changed is null: nothing differs, but the element acted on is not among the elements read (the read stops " +
+                   $"at {depth} levels below the window, and it may lie deeper), so a change to it cannot be seen.";
+        }
+
+        return was >= 0 && now >= 0 && beforeLines[was].Bounds == afterLines[now].Bounds &&
+               WhollyRead(beforeLines, was) && WhollyRead(afterLines, now)
+            ? "changed is null: nothing differs, and the element acted on was read and shows no change in what the read " +
+              $"compares, but the read stops at {depth} levels below the window, so a change to an element deeper than that " +
+              "cannot be seen."
+            : $"changed is null: nothing differs, but the read stops at {depth} levels below the window, so a change to an " +
+              "element deeper than that cannot be seen.";
+    }
+
+    /// <summary>
+    /// True when the read holds all it compares of the element of line <paramref name="at"/>: its states and value were read,
+    /// it is not a password field, and text that only the Text pattern shows has a text line inside it.
+    /// </summary>
+    private static bool WhollyRead(List<Line> lines, int at) =>
+        lines[at].Stamp is { StatesRead: true, IsPassword: false } stamp && (!stamp.TextUnread || ShowsText(lines, at));
 
     /// <summary>Why nothing differing does not mean that nothing changed: neither read holds an element.</summary>
     private const string EmptyUnseen =
