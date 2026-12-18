@@ -171,14 +171,24 @@ public sealed class FakeWindowPattern(UiaWindowVisualState state = UiaWindowVisu
     public bool WaitForInputIdle(int milliseconds) => true;
 }
 
-/// <summary>A LegacyIAccessible pattern with a default action.</summary>
+/// <summary>
+/// A LegacyIAccessible pattern with a default action: counts the calls; <see cref="OnDefaultAction"/> runs inside (the test
+/// changes the element's state the way the application would). Without it the action does nothing, as an application that
+/// ignores it.
+/// </summary>
 public sealed class FakeLegacyPattern(string? defaultAction) : IUiaLegacyIAccessiblePattern
 {
     public int DefaultActions { get; private set; }
 
+    public Action? OnDefaultAction { get; set; }
+
     public string? DefaultAction => defaultAction;
 
-    public void DoDefaultAction() => DefaultActions++;
+    public void DoDefaultAction()
+    {
+        DefaultActions++;
+        OnDefaultAction?.Invoke();
+    }
 }
 
 /// <summary>A VirtualizedItem pattern: <see cref="OnRealize"/> runs inside (a virtual list puts the item in the tree).</summary>

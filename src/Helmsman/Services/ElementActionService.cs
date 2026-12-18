@@ -861,6 +861,12 @@ public sealed partial class ElementActionService : IElementActionService
             ? true
             : Verify(request, element, after);
         var opened = _probe.OpenedSince(windowsBefore);
+        if (verified == false && method == ElementActionMethod.LegacyIAccessible && opened.All.Count > 0)
+        {
+            // An MSAA default action that left the element's own state as it was but opened a window did something
+            verified = null;
+        }
+
         var warnings = new List<string?> { after.Warning, SeveralOpened(opened) };
         if (verified == false && method != ElementActionMethod.None)
         {

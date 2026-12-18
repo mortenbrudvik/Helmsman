@@ -152,7 +152,8 @@ public sealed class MenuPathService : IMenuPathService
             last = await _actions.ActAsync(run.Action(found.Ref!, ElementActionKind.Invoke), cancellationToken).ConfigureAwait(false);
             if (last.ErrorCode == nameof(UIElementErrorCode.PatternNotSupported))
             {
-                // A checkable item without Invoke: element_action's click goes through its pattern (Toggle)
+                // invoke toggles a checkable item without Invoke itself; an item it has no pattern for (one that can only be
+                // selected) goes through element_action's click
                 last = await _actions.ActAsync(run.Action(found.Ref!, ElementActionKind.Click), cancellationToken).ConfigureAwait(false);
             }
 

@@ -8,7 +8,10 @@ namespace Helmsman.Models;
 [ToolEnum(ToolErrorReporting.InvalidArgumentsErrorCode, "action")]
 public enum ElementActionKind
 {
-    /// <summary>Invoke pattern (a button, menu item or link); else the MSAA default action (UIA3 engine).</summary>
+    /// <summary>
+    /// Invoke pattern (a button, menu item or link); else the Toggle pattern of an element that cannot be selected (a toggle
+    /// button without Invoke); else the MSAA default action (UIA3 engine).
+    /// </summary>
     [JsonStringEnumMemberName("invoke")]
     Invoke,
 
@@ -246,7 +249,8 @@ public sealed record OpenedWindow(long Handle, string Title, string? ClassName, 
 /// <param name="Method">How the action was carried out: the pattern, Mouse, Keyboard or None.</param>
 /// <param name="OutcomeVerified">True when the state read afterwards shows the action's effect (a toggle in the asked-for
 /// state, the value read back, the item selected, ...), false when it does not, null when the action has no state to read
-/// (invoke, click) or it could not be read (a password field).</param>
+/// (an Invoke, a mouse click) or it could not be read (a password field). After an MSAA default action: whether the element's
+/// own toggle, selection or expand state changed; null when it has none, or when a window opened.</param>
 /// <param name="OpenedPopup">A new top-level window of the element's application that appeared during the action (a dialog,
 /// menu or dropdown), the topmost one when several did.</param>
 /// <param name="ReceivingWindow">The window the mouse or keyboard input went to, for a Mouse or Keyboard method.</param>

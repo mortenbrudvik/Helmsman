@@ -170,6 +170,17 @@ public sealed partial class ElementActionService
                     return element.Use(Plan.Pattern(ElementActionMethod.Invoke, invoke.Invoke));
                 }
 
+                // A toggle button without Invoke (a XAML ToggleButton: Windows 11 Paint's tool buttons) is pressed by toggling
+                // it. Its MSAA default action can return without doing anything, so Toggle comes first. Not for an item that
+                // can be selected: a list row with a check box toggles only when the box itself is clicked (as for click
+                // below), and invoke opens the row.
+                if ((element.Element.Patterns & UiaPatterns.SelectionItem) == 0 &&
+                    Pattern<IUiaTogglePattern>(element, UiaPatterns.Toggle) is { } invokeToggle)
+                {
+                    element.Warnings.Add("The element has no Invoke pattern; it was toggled through its Toggle pattern.");
+                    return element.Use(Plan.Pattern(ElementActionMethod.Toggle, invokeToggle.Toggle));
+                }
+
                 if (DefaultAction(element) is { } legacy)
                 {
                     return element.Use(Plan.Pattern(ElementActionMethod.LegacyIAccessible, legacy.DoDefaultAction));
@@ -177,8 +188,10 @@ public sealed partial class ElementActionService
 
                 return request.Fallback == ElementActionFallback.Mouse
                     ? element.Use(Plan.Click(MouseKind.Left))
-                    : NotSupported(call, element, "invoke needs the Invoke pattern (or an MSAA default action under the UIA3 engine)",
-                        "Try action click, which also uses SelectionItem, Toggle and ExpandCollapse, or pass fallback mouse for a guarded click.");
+                    : NotSupported(call, element,
+                        "invoke needs the Invoke pattern (or the Toggle pattern of an element that cannot be selected, or an MSAA " +
+                        "default action under the UIA3 engine)",
+                        "Try action click, which uses SelectionItem and ExpandCollapse too, or pass fallback mouse for a guarded click.");
 
             case ElementActionKind.Click:
                 // A single click on an item that can be selected (a list, tree, grid or tab item, a radio button) selects it.
@@ -800,8 +813,8 @@ public sealed partial class ElementActionService
     }
 
     /// <summary>
-    /// Whether the state after the action shows its effect: true, false, or null when the action has no state to check (invoke,
-    /// a mouse click) or the state could not be read (a password field's value).
+    /// Whether the state after the action shows its effect: true, false, or null when the action has no state to check (an
+    /// Invoke, a mouse click) or the state could not be read (a password field's value).
     /// </summary>
     private static bool? Verify(ElementActionRequest request, PreparedElement element, AfterRead after)
     {
@@ -819,11 +832,18 @@ public sealed partial class ElementActionService
         var method = element.Plan.Method;
         return request.Action switch
         {
+            ElementActionKind.Invoke => method switch
+            {
+                ElementActionMethod.Toggle => state.ToggleState != before.ToggleState,
+                ElementActionMethod.LegacyIAccessible => OwnStateChanged(before, state),
+                _ => null
+            },
             ElementActionKind.Click => method switch
             {
                 ElementActionMethod.Toggle => state.ToggleState != before.ToggleState,
                 ElementActionMethod.SelectionItem => state.IsSelected == true,
                 ElementActionMethod.ExpandCollapse => state.ExpandCollapseState != before.ExpandCollapseState,
+                ElementActionMethod.LegacyIAccessible => OwnStateChanged(before, state),
                 _ => null
             },
             ElementActionKind.Focus => state.HasKeyboardFocus,
@@ -848,6 +868,33 @@ public sealed partial class ElementActionService
             ElementActionKind.WindowClose => false,
             _ => null
         };
+    }
+
+    /// <summary>
+    /// For the MSAA default action, which says nothing about what it did (it can return without doing anything): whether the
+    /// state the element has of its own (toggle state, selection, expand or collapse state) differs from the state before.
+    /// Null when it has none that was read both times, so nothing can show the action's effect; a leaf node's expand state
+    /// cannot change and does not count.
+    /// </summary>
+    private static bool? OwnStateChanged(ElementState before, ElementState after)
+    {
+        bool? changed = null;
+        Compare(before.ToggleState, after.ToggleState);
+        Compare(before.IsSelected, after.IsSelected);
+        if (before.ExpandCollapseState != UiaExpandCollapseState.LeafNode || after.ExpandCollapseState != UiaExpandCollapseState.LeafNode)
+        {
+            Compare(before.ExpandCollapseState, after.ExpandCollapseState);
+        }
+
+        return changed;
+
+        void Compare<T>(T? was, T? now) where T : struct
+        {
+            if (was is { } then && now is { } current)
+            {
+                changed = changed == true || !then.Equals(current);
+            }
+        }
     }
 
     private static bool? ScrollVerified(ElementActionRequest request, PreparedElement element, AfterRead after)
@@ -912,6 +959,13 @@ public sealed partial class ElementActionService
         ElementActionKind.SetValue or ElementActionKind.AppendText =>
             "The value read back is not the text typed: the field may limit or reformat its input. Read it again before you go on.",
         ElementActionKind.Focus => "Keyboard focus is not on the element after SetFocus. Click it first (action click with fallback mouse).",
+        ElementActionKind.Invoke when element.Plan.Method == ElementActionMethod.LegacyIAccessible =>
+            "The element's state (toggle state, selection, expand or collapse state) is the same after its MSAA default action: " +
+            "the action may have done nothing. Check the window before you repeat it, then try action click, which uses the " +
+            "element's own pattern, or a mouse click on it (mouse_click).",
+        ElementActionKind.Click when element.Plan.Method == ElementActionMethod.LegacyIAccessible =>
+            "The element's state (toggle state, selection, expand or collapse state) is the same after its MSAA default action: " +
+            "the action may have done nothing. Check the window before you repeat it, then try a mouse click on it (mouse_click).",
         _ => $"The state read after {ToolEnum<ElementActionKind>.Name(request.Action)} does not show its effect yet; the application " +
              "may still be updating. Read the element again before you repeat the action."
     };

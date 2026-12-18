@@ -58,7 +58,7 @@ public sealed record DialogResponseRequest(nint Window, string? Button, bool All
 /// <param name="ButtonsTruncated">True when the dialog has more buttons than <paramref name="Buttons"/> lists
 /// (<see cref="Services.DialogService.MaxButtons"/>); left out otherwise.</param>
 /// <param name="Invoked">The button that was pressed; null when the dialog was only read (no button asked for).</param>
-/// <param name="Method">How element_action pressed it (Invoke, or the MSAA default action).</param>
+/// <param name="Method">How element_action pressed it (Invoke; for a button without it, Toggle or the MSAA default action).</param>
 /// <param name="DialogClosed">True when the dialog window was gone (or hidden) after the press; false when it stayed open
 /// (a Help or Apply button, an input the dialog refused, or a further dialog it opened, see <paramref name="NextDialog"/>).</param>
 /// <param name="NextDialog">A new dialog the press opened (a confirmation), which the dialog waits for: answer it next. Its
