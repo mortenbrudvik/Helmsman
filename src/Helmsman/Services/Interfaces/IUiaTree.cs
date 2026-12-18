@@ -142,12 +142,12 @@ public interface IUiaTree
     IReadOnlyList<UiaElement> GetChildElements(IUiaNode node, CancellationToken cancellationToken);
 
     /// <summary>
-    /// <see cref="GetChildElements(IUiaNode, CancellationToken)"/>, and with <paramref name="withStamps"/> each element's
-    /// <see cref="UiaElement.Stamp"/> too, for observe 'changes': its Toggle, SelectionItem, ExpandCollapse and RangeValue
-    /// states and a hash of its value, never of a password field's. An engine that cannot read them returns the elements
-    /// without stamps, which is what this default does.
+    /// <see cref="GetChildElements"/>, and each element's <see cref="UiaElement.Stamp"/> too, for observe 'changes': its
+    /// Toggle, SelectionItem, ExpandCollapse and RangeValue states and a hash of its value, never of a password field's. An
+    /// engine that cannot read them returns the elements without stamps, which is what this default does. Not an overload of
+    /// <see cref="GetChildElements"/>: the E2E harness classifies wrapper members by name, so every name is unique.
     /// </summary>
-    IReadOnlyList<UiaElement> GetChildElements(IUiaNode node, bool withStamps, CancellationToken cancellationToken) =>
+    IReadOnlyList<UiaElement> GetChildElementsWithStamps(IUiaNode node, CancellationToken cancellationToken) =>
         GetChildElements(node, cancellationToken);
 
     /// <summary>

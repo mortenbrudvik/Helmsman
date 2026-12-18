@@ -49,7 +49,7 @@ public sealed record UiaElement(
 
     /// <summary>
     /// The states observe 'changes' compares, read in the same call when the caller asked for them
-    /// (<see cref="IUiaTree.GetChildElements(IUiaNode, bool, CancellationToken)"/>); null otherwise.
+    /// (<see cref="IUiaTree.GetChildElementsWithStamps"/>); null otherwise.
     /// </summary>
     public ElementStamp? Stamp { get; init; }
 }

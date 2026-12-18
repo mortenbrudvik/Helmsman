@@ -928,7 +928,7 @@ public class UIElementService : IUIElementService
                 try
                 {
                     var elements = filter?.ForComparison == true
-                        ? tree.GetChildElements(node, withStamps: true, cancellationToken)
+                        ? tree.GetChildElementsWithStamps(node, cancellationToken)
                         : tree.GetChildElements(node, cancellationToken);
                     return elements.Select(e => new Candidate(e.Node, e)).ToList();
                 }

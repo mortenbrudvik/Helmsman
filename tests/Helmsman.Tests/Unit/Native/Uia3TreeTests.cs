@@ -213,7 +213,7 @@ public class Uia3TreeTests
     #region Cached children
 
     [Fact]
-    public void GetChildElements_WithStamps_HashesAnEmptyValueAsEmpty_AndMarksAPasswordField_WithoutReadingItsValue()
+    public void GetChildElementsWithStamps_HashesAnEmptyValueAsEmpty_AndMarksAPasswordField_WithoutReadingItsValue()
     {
         // Arrange - an edit whose provider gives no value has the empty value; only a value that could not be read has no hash
         var sut = CreateSut();
@@ -235,7 +235,7 @@ public class Uia3TreeTests
             .Returns(values.Object);
 
         // Act
-        var elements = sut.GetChildElements(node, withStamps: true, CancellationToken.None);
+        var elements = sut.GetChildElementsWithStamps(node, CancellationToken.None);
 
         // Assert
         elements[0].Stamp!.ValueHash.Should().Be(StringComparer.Ordinal.GetHashCode(string.Empty));

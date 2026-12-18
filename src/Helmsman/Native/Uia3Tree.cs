@@ -392,19 +392,14 @@ public sealed class Uia3Tree : IUiaTree
 
     /// <inheritdoc />
     /// <remarks>
-    /// With stamps the call caches the states and the password flag with the walk's properties. The values come from one more
+    /// The call caches the states and the password flag with the walk's properties. The values come from one more
     /// call, made only when the level has an element with a value that is no password field: its condition leaves password
     /// fields out, so UI Automation never reads their values, and only a hash of each value is kept (an element whose
     /// provider gives no value has the empty one). A password field is stamped as one; another element with a value that has
     /// no hash (a value that could not be read) is stamped as not read in full.
     /// </remarks>
-    public IReadOnlyList<UiaElement> GetChildElements(IUiaNode node, bool withStamps, CancellationToken cancellationToken)
+    public IReadOnlyList<UiaElement> GetChildElementsWithStamps(IUiaNode node, CancellationToken cancellationToken)
     {
-        if (!withStamps)
-        {
-            return GetChildElements(node, cancellationToken);
-        }
-
         var element = Unwrap(node);
         var client = Started();
         cancellationToken.ThrowIfCancellationRequested();

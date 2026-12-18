@@ -385,6 +385,8 @@ public static class WrapperCatalog
                 [nameof(IUiaTree.IsInteractable)] = WrapperMember.Read,
                 [nameof(IUiaTree.ReadIdentity)] = WrapperMember.Read,
                 [nameof(IUiaTree.ReadValue)] = WrapperMember.Read,
+                // The same Value pattern read, and whether the provider gave the pattern object (inspect_element)
+                [nameof(IUiaTree.TryReadValue)] = WrapperMember.Read,
                 // Roadmap M3.4: a fresh read of the walk's properties (the element registry's liveness check), the clickable
                 // point (a hit test the provider answers) and the description properties: reads only
                 [nameof(IUiaTree.ReadElement)] = WrapperMember.Read,
@@ -397,6 +399,9 @@ public static class WrapperCatalog
                 [nameof(IUiaTree.ReadIsModal)] = WrapperMember.Read,
                 // Cached reads of a level, a search and a small subtree (roadmap M3.1/M3.2): they only read
                 [nameof(IUiaTree.GetChildElements)] = WrapperMember.Read,
+                // The same level with each element's pattern states and a hash of its value (observe 'changes'): cached
+                // property reads only, and never a password field's value
+                [nameof(IUiaTree.GetChildElementsWithStamps)] = WrapperMember.Read,
                 [nameof(IUiaTree.FindAll)] = WrapperMember.Read,
                 [nameof(IUiaTree.ReadSubtree)] = WrapperMember.Read,
                 [nameof(IUiaTree.GetRuntimeId)] = WrapperMember.Read,

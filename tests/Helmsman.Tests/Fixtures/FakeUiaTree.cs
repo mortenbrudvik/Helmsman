@@ -273,16 +273,15 @@ public sealed class FakeUiaTree : IUiaTree
     }
 
     /// <summary>
-    /// <see cref="GetChildElements(IUiaNode, CancellationToken)"/>, and with <paramref name="withStamps"/> each child's
-    /// <see cref="FakeUiaNode.Stamp"/> (an empty stamp when none is set) with the hash of its value (an empty one when it has
-    /// none) unless it is a password field, which is marked so, as the UIA3 engine reads them. Each stamped
-    /// fetch is counted in <see cref="StampedFetches"/>. With <see cref="ReadsStamps"/> false, no stamps, as a tree that reads
-    /// no states (the UIA2 engine, the interface's default).
+    /// <see cref="GetChildElements"/>, and each child's <see cref="FakeUiaNode.Stamp"/> (an empty stamp when none is set)
+    /// with the hash of its value (an empty one when it has none) unless it is a password field, which is marked so, as the
+    /// UIA3 engine reads them. Each stamped fetch is counted in <see cref="StampedFetches"/>. With <see cref="ReadsStamps"/>
+    /// false, no stamps, as a tree that reads no states (the UIA2 engine, the interface's default).
     /// </summary>
-    public IReadOnlyList<UiaElement> GetChildElements(IUiaNode node, bool withStamps, CancellationToken cancellationToken)
+    public IReadOnlyList<UiaElement> GetChildElementsWithStamps(IUiaNode node, CancellationToken cancellationToken)
     {
         var children = GetChildElements(node, cancellationToken);
-        if (!withStamps || !ReadsStamps)
+        if (!ReadsStamps)
         {
             return children;
         }
