@@ -240,7 +240,7 @@ public static class Toolsets
     public const string ServerToolset = "server";
 
     /// <summary>
-    /// The preset for agents that should finish desktop tasks fast: HELMSMAN_TOOLSETS=lean serves about a third of the
+    /// The preset for agents that should finish desktop tasks fast: HELMSMAN_TOOLSETS=lean serves about 44% of the
     /// default tool list's tokens (ToolPayloadBudgetTests.LeanToolListTokenBudget), which an agent reads again every round.
     /// </summary>
     public const string LeanPreset = "lean";
@@ -347,19 +347,21 @@ public static class Toolsets
         // or get_foreground_window), press_keys sends keys (no send_keys), and element_action answers a dialog or fills a file
         // dialog's fields (no respond_to_dialog or file_dialog). focus_window is in because mouse_click refuses a window that
         // others cover (TargetOccluded), close_window because nothing else may close a top-level window, scroll for the wheel
-        // in canvas apps, wait_for_window to see a window close, and capture_window because get_desktop_state's and observe's
-        // screenshots are served only beside it. Its tools and budget are pinned in ToolPayloadBudgetTests
+        // in canvas apps, drag because no other lean tool holds a mouse button down while the pointer moves (drawing, sliders,
+        // drag and drop, selections by dragging), wait_for_window to see a window close, and capture_window because
+        // get_desktop_state's and observe's screenshots are served only beside it. Its tools and budget are pinned in
+        // ToolPayloadBudgetTests
         presets:
         [
             new(LeanPreset,
                 "The observe-act loop for agents that should finish desktop tasks fast: observe the desktop, find, read and " +
-                "wait for elements, act on them, focus, wait for and close a window, click, type and scroll, a window capture, " +
-                "a launch and run_steps.",
+                "wait for elements, act on them, focus, wait for and close a window, click, drag, type and scroll, a window " +
+                "capture, a launch and run_steps.",
                 [
                     "focus_window", "close_window", "wait_for_window",
                     "capture_window",
                     "get_desktop_state", "find_ui_elements", "read_element_text", "wait_for_element",
-                    "mouse_click", "type_text", "press_keys", "scroll", "element_action",
+                    "mouse_click", "drag", "type_text", "press_keys", "scroll", "element_action",
                     "launch_application",
                     "run_steps",
                 ],

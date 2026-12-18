@@ -359,13 +359,19 @@ public partial class ToolsetContractTests
         note[1..].Should().NotContain("\n", "the note is one line");
     }
 
-    [Fact]
-    public async Task UnderTheLeanPreset_TheInstructions_NameOnlyServedTools_ButInThePresetNote()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("drag,scroll")]
+    public async Task UnderTheLeanPreset_TheInstructions_NameOnlyServedTools_ButInThePresetNote(string? excluded)
     {
         // The agent reads the instructions as its first guide: a tool they name that is not in its list sends it looking for
-        // it. Only the preset's note names tools lean leaves out, each with the served tool to use instead
+        // it. Only the preset's note names tools lean leaves out, each with the served tool to use instead. Lean serves both
+        // tools with a one-word name (drag, scroll), so the second case turns them off: only the note may name them then
         var selection = ToolsetSelection.FromEnvironment(
-            name => name == ToolsetSelection.ToolsetsVariable ? Toolsets.LeanPreset : null, Toolsets.Server);
+            name => name == ToolsetSelection.ToolsetsVariable ? Toolsets.LeanPreset
+                : name == ToolsetSelection.ExcludeToolsVariable ? excluded
+                : null,
+            Toolsets.Server);
         await using var server = await InProcessMcpServer.StartAsync([], builder =>
         {
             builder.Services.Configure<McpServerOptions>(ServerIdentity.Configure);
@@ -379,8 +385,9 @@ public partial class ToolsetContractTests
         var named = lines[..^1].SelectMany(line => SnakeCaseName().Matches(line).Select(m => m.Value)).Distinct().ToList();
         named.Should().Contain(["get_desktop_state", "element_action", "run_steps"]);
         named.Should().BeSubsetOf(ServerToolCatalog.ServedToolNames, "every snake_case name in the instructions is a tool");
-        // Also the tools with a one-word name, such as drag
+        // Also the tools with a one-word name, such as drag, which the snake_case pattern above does not match
         var unserved = ServerToolCatalog.ServedToolNames.Where(tool => !served.Contains(tool)).ToList();
+        (excluded?.Split(',') ?? []).Should().BeSubsetOf(unserved);
         unserved.Where(tool => lines[..^1].Any(line => Regex.IsMatch(line, $@"\b{tool}\b"))).Should().BeEmpty();
         lines.Should().HaveCountGreaterThanOrEqualTo(15, "a preset leaves out clauses, not the rules");
     }

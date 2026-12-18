@@ -215,10 +215,12 @@ public class ToolPayloadBudgetTests
     /// <see cref="DefaultToolListTokenBudget"/>, at the measured size: 23,279 tokens (93,115 bytes, 19 tools; December
     /// 2026, with close_window, scroll and wait_for_window, which the review added); then 23,538 tokens (94,152 bytes) with
     /// observe 'changes' and its review merged, as for ToolListTokenBudget on the lean tools (+259); then 23,541 tokens
-    /// (94,164 bytes) after changed false shortly after the act, as for ToolListTokenBudget (+3). A tool that would raise
+    /// (94,164 bytes) after changed false shortly after the act, as for ToolListTokenBudget (+3); then 25,428 tokens
+    /// (101,711 bytes, 20 tools) with drag, the one lean tool that holds a mouse button down while the pointer moves: without
+    /// it a lean agent could not draw, move a slider, drag and drop or select by dragging (+1,887). A tool that would raise
     /// it must be worth more to every lean session than what it costs each round.
     /// </summary>
-    public const int LeanToolListTokenBudget = 23_541;
+    public const int LeanToolListTokenBudget = 25_428;
 
     /// <summary>
     /// The tools of the lean preset with the always-on server toolset, pinned: a tool joins or leaves it as a decision, with
@@ -230,7 +232,7 @@ public class ToolPayloadBudgetTests
         "focus_window", "close_window", "wait_for_window",
         "capture_window",
         "get_desktop_state", "find_ui_elements", "read_element_text", "wait_for_element",
-        "mouse_click", "type_text", "press_keys", "scroll", "element_action",
+        "mouse_click", "drag", "type_text", "press_keys", "scroll", "element_action",
         "launch_application",
         "run_steps",
     ];
