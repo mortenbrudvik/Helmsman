@@ -135,7 +135,7 @@ One line each; the full entry is in [errors.md](errors.md), under the group's he
 - `FocusNotOnElement`: no keys were sent; click the field first or use `mode: "value"`.
 - `ActionsPending`, `ActionFailed`: answer the open dialogs first; the app refused it (read the state).
 - `InvalidArguments` naming an argument: the tool does not declare it; use its schema's names. Without a name: a dialog press or `file_dialog` without the dialog named ([dialogs.md](dialogs.md)), a slow `titleRegex` ([errors.md](errors.md#input-refusals)), a non-http URL ([browser.md](browser.md)).
-- `DialogNotFound`: no dialog there (yet); wait for it (`wait_for_window`) or list the popups (`get_active_popups`). A press through a window whose dialog is not modal: read that dialog, press by its handle. `DialogNotCompleted`, `FileExists`: see [dialogs.md](dialogs.md).
+- `DialogNotFound`: no dialog there (yet); wait for it (`wait_for_window`) or list the popups (`get_active_popups`). A press through a window whose dialog is not modal: read that dialog, press by its handle. `DialogNotCompleted`, `FileExists`, `FileNameNotSet`, `FileSavedElsewhere`, `SaveNotConfirmed`: see [dialogs.md](dialogs.md).
 
 [Close results](errors.md#close-results):
 - `StillOpen`: check it, wait longer (`condition: "gone"`), or ask the user before `kill_process`.

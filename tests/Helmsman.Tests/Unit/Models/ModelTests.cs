@@ -498,6 +498,11 @@ public class ModelTests
         ((int)UIElementErrorCode.TargetDeniedByPolicy).Should().Be(24);
         ((int)UIElementErrorCode.TargetIsAgentHost).Should().Be(25);
 
+        // file_dialog's file name box that does not hold the path, and a save that is not at the path (M7.9)
+        ((int)UIElementErrorCode.FileNameNotSet).Should().Be(26);
+        ((int)UIElementErrorCode.FileSavedElsewhere).Should().Be(27);
+        ((int)UIElementErrorCode.SaveNotConfirmed).Should().Be(28);
+
         Enum.GetValues<UIElementErrorCode>().Select(code => (int)code).Should().OnlyHaveUniqueItems();
         typeof(UIElementErrorCode).Assembly.GetTypes().Where(t => t.IsEnum && t.Name.EndsWith("ErrorCode", StringComparison.Ordinal))
             .Where(t => t != typeof(UIElementErrorCode))

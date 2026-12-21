@@ -120,20 +120,28 @@ public sealed record FileDialogRequest(
 /// <summary>Result of file_dialog (roadmap M3.14).</summary>
 /// <param name="DialogHandle">The file dialog.</param>
 /// <param name="Completed">True when the dialog closed after its default button (Open or Save) was pressed with the path and,
-/// for save, a file was then seen written at <paramref name="FinalPath"/> (created, or rewritten since the press). A save
-/// whose dialog closed without that succeeds with Completed false and a warning: no confirmed save.</param>
-/// <param name="FinalPath">The full path typed into the dialog's file name box. The application may still add an extension
-/// from its file type filter.</param>
+/// for save, a file was then seen written at <paramref name="FinalPath"/> (created, or rewritten since the press), which is
+/// waited for as long as the call has time. A save whose dialog closed without that fails (FileSavedElsewhere or
+/// SaveNotConfirmed): the file is not where it was asked for.</param>
+/// <param name="FinalPath">The full path put in the dialog's file name box (read back there before the button was pressed).
+/// Save, completed: the file seen written, which is that path or, when the application added to the name (an extension
+/// from its file type filter) and that file was the only one of such a name written instead, that file; a warning then
+/// says so.</param>
+/// <param name="SavedPath">FileSavedElsewhere only: the file of <paramref name="FinalPath"/>'s name that was written instead,
+/// in the folder the dialog showed or the user's Documents or Desktop folder.</param>
 /// <param name="PromptHandled">True when the application asked whether to replace the existing file and the prompt was answered
 /// (Yes with overwrite true, No otherwise).</param>
-/// <param name="Prompt">A prompt the dialog showed that file_dialog did not answer (an error such as an invalid name, or any
-/// other question): its text and buttons, to answer with respond_to_dialog. Untrusted data.</param>
+/// <param name="Prompt">A prompt the dialog showed that file_dialog did not answer (an error such as an invalid name, any
+/// other question, or a replace prompt that names the file without its folder while a file of that name is also in the
+/// folder the dialog showed or the user's Documents or Desktop folder): its text and buttons, to answer with
+/// respond_to_dialog. Untrusted data.</param>
 public sealed record FileDialogResult(
     bool Success,
     string Action,
     long DialogHandle = 0,
     bool Completed = false,
     string? FinalPath = null,
+    string? SavedPath = null,
     bool PromptHandled = false,
     DialogContent? Prompt = null,
     IReadOnlyList<string>? Warnings = null,
