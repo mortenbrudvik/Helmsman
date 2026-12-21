@@ -30,13 +30,15 @@ public partial class SkillFilesTests
     /// candidates, trust observe 'changes', one run_steps call for a known sequence, a screenshot only for what the element
     /// tree lacks (+146); then 5,664 tokens (22,653 bytes) after changed false was said for shortly after the act, a later
     /// change or another window's not seen (+20); then 5,684 tokens (22,734 bytes) after the rule on windowHandle for keys
-    /// said that a dialog of the window's application already in front gets them, with a warning (backlog M7.11) (+20).
+    /// said that a dialog of the window's application already in front gets them, with a warning (backlog M7.11) (+20);
+    /// then 5,699 tokens (22,794 bytes) with both, merged, after file_dialog's three codes that mean the file is not saved
+    /// at the path (FileNameNotSet, FileSavedElsewhere, SaveNotConfirmed; backlog M7.9) joined the dialog codes' line (+15).
     /// Where an agent finds a code's entry is
     /// <see cref="EveryErrorCodeTheSkillNames_HasAnEntryWhereTheCoreSendsAnAgent"/>'s to check, not this budget's. When a
     /// change adds to the core on purpose (a safety rule, a code that means stop), raise it in the same change by what the
     /// failure message measures; detail for one kind of task goes into its reference file instead.
     /// </summary>
-    private const int CoreTokenBudget = 5_684;
+    private const int CoreTokenBudget = 5_699;
 
     private const string ErrorsFile = "errors.md";
 

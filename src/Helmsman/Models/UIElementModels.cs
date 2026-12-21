@@ -386,7 +386,7 @@ public enum UIElementErrorCode
     DialogNotFound = 21,
 
     /// <summary>
-    /// file_dialog: the path was typed and the dialog's default button pressed, but the dialog did not close: it showed a
+    /// file_dialog: the path was put in and the dialog's default button pressed, but the dialog did not close: it showed a
     /// prompt that file_dialog does not answer (the result's prompt has its text and buttons: answer it with
     /// respond_to_dialog), it navigated into a folder, or it was still open when the timeout passed.
     /// </summary>
@@ -415,7 +415,30 @@ public enum UIElementErrorCode
     /// app), which is not read unless it is named, as get_desktop_state does not read it. Nothing was listed or read. The
     /// same name as the input guard's code.
     /// </summary>
-    TargetIsAgentHost = 25
+    TargetIsAgentHost = 25,
+
+    /// <summary>
+    /// file_dialog: the dialog's file name box did not hold the path, read back, after it was set through the Value pattern
+    /// and then typed (focus, select all, the path as keys; never typed into a dialog of the agent's host). The error says
+    /// what the box held. The default button was not pressed.
+    /// </summary>
+    FileNameNotSet = 26,
+
+    /// <summary>
+    /// file_dialog with action save: the dialog closed, no file was written at the path, and a file of the path's name was
+    /// written meanwhile in the folder the dialog showed or the user's Documents or Desktop folder (the result's savedPath):
+    /// the application did not take the folder of the path.
+    /// </summary>
+    FileSavedElsewhere = 27,
+
+    /// <summary>
+    /// file_dialog with action save: the dialog closed, but no file was seen written at the path while the call had time
+    /// (at least 500 ms), and no one file tells where the save went: a longer name in the path's folder (an extension the
+    /// application added) or the path's name in the other places looked at. The application saved under another name or
+    /// in another folder, writes the file later, or the dialog was an Open dialog; or several such files were written,
+    /// which the error names. No confirmed save.
+    /// </summary>
+    SaveNotConfirmed = 28
 }
 
 /// <summary>

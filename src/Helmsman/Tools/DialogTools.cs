@@ -113,15 +113,19 @@ public class DialogTools
 
     [McpServerTool(Name = "file_dialog", Title = "Complete File Dialog", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Complete an Open or Save As dialog with a full path, in one call and in any language: puts the path in the " +
-                 "dialog's file name box (by its control id, through the Value pattern), presses its Open or Save button (id 1), " +
+                 "dialog's file name box (by its control id, through the Value pattern, read back; typed instead when the box " +
+                 "does not hold it, and FileNameNotSet with nothing pressed when it still does not), presses its Open or Save button (id 1), " +
                  "answers the 'already exists, replace?' prompt (Yes only with overwrite true; else No, FileExists) and waits for " +
                  "the dialog to close. Name the file dialog by handle (the openedPopup of the menu item or button that opened it) " +
                  "or window (the app's window: its modal file dialog); without either it is refused (InvalidArguments). " +
                  "path: absolute, on a drive letter (no network or device paths); open needs it to exist (and no Save As dialog: " +
                  "DialogNotFound); save needs its folder, " +
                  "and an existing file is refused before anything is typed unless overwrite is true. Returns completed (save: only " +
-                 "once a file was seen written at finalPath; completed false with a warning is no confirmed save), finalPath " +
-                 "(the application may add an extension) and promptHandled; another prompt (an invalid name, an error) is returned " +
+                 "once a file was seen written at finalPath, awaited within timeoutMs; when the application added an extension, " +
+                 "finalPath is that file, with a warning; a dialog that closed without that fails: FileSavedElsewhere with " +
+                 "savedPath when a file of that name was written in the dialog's folder, Documents or Desktop instead, else " +
+                 "SaveNotConfirmed), finalPath and promptHandled; another prompt (an invalid name, an error, a replace prompt " +
+                 "that may be about a file of that name in one of those other folders) is returned " +
                  "as prompt (DialogNotCompleted) to answer with respond_to_dialog. Every step goes through element_action's checks: " +
                  "refused for apps the user's policy denies, the agent's own host, elevated apps, and while input is paused (PausedByUser).")]
     public async Task<FileDialogResult> FileDialog(

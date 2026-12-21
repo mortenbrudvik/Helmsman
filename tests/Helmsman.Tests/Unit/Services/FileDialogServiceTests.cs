@@ -4,6 +4,10 @@ namespace Helmsman.Tests.Unit.Services;
 /// file_dialog's service (roadmap M3.14): the file name box and the default button found by their control ids (never a
 /// caption), the path set and the button pressed only through element_action's service, the replace prompt answered by
 /// overwrite through respond_to_dialog's service, other prompts handed back, and the refusals before anything is typed.
+/// M7.9: a box that does not hold the path after its Value pattern set it gets it typed, and one that still does not is
+/// never confirmed; a save not seen at the path fails, with the file written instead when it is found, and is completed
+/// under the longer name the application made of the path's; a replace prompt that can ask about another file of the
+/// name is not answered.
 /// Windows, popups, the search, the action and the dialog service are fakes; the paths are in a temporary folder.
 /// </summary>
 public sealed class FileDialogServiceTests : IDisposable
@@ -26,10 +30,19 @@ public sealed class FileDialogServiceTests : IDisposable
     // A Save As dialog: the file name Edit (1001) inside the ComboBox FileNameControlHost; a search box elsewhere
     private IReadOnlyList<FoundElement> _edits = [Element("w2e2", "Search", "SearchEditBox", "Edit")];
     private IReadOnlyList<FoundElement> _combos = [Element("w2e4", "File name:", "FileNameControlHost", "ComboBox")];
+    // The dialog's toolbars (its address bar is one), and the folders a save is looked for in besides the dialog's
+    private IReadOnlyList<FoundElement> _toolbars = [];
+    private IReadOnlyList<string> _usualSaveFolders = [];
+    // A folder that does not answer whether it exists (a share that cannot be reached), and how long a place is waited for
+    private Func<string, bool> _folderExists = Directory.Exists;
+    private TimeSpan _placeWait = TimeSpan.FromSeconds(5);
+    private Func<ElementActionRequest, ElementActionResult>? _set;
     private Func<ElementActionRequest, ElementActionResult>? _press;
     private DialogContent? _promptContent;
     private FileDialogAction _action;
     private bool _applicationSaves = true;
+    // The folder the application saves in whatever folder the path names (Word's Save As dialog: the folder it shows)
+    private string? _savesIn;
 
     public FileDialogServiceTests()
     {
@@ -59,6 +72,7 @@ public sealed class FileDialogServiceTests : IDisposable
                     { AutomationId: FileDialogService.DefaultButtonId } => [Element("w2e9", "Speichern", "1", "Button")],
                     { WithinRef: not null } => [Element("w2e5", null, "1001", "Edit")],
                     { ControlTypes: ["ComboBox"] } => _combos,
+                    { ControlTypes: ["ToolBar"] } => _toolbars,
                     _ => _edits
                 };
                 return new FindElementsResult(true, (long)query.WindowHandle, "Speichern unter", found.Count, false, found, 1);
@@ -66,8 +80,7 @@ public sealed class FileDialogServiceTests : IDisposable
         _actions.Setup(a => a.ActAsync(It.IsAny<ElementActionRequest>(), It.IsAny<CancellationToken>()))
             .Callback((ElementActionRequest request, CancellationToken _) => _acted.Add(request))
             .ReturnsAsync((ElementActionRequest request, CancellationToken _) => request.Action == ElementActionKind.SetValue
-                ? new ElementActionResult(true, "set_value", request.Ref, (long)Dialog, ElementActionStatus.Done, ElementActionMethod.Value,
-                    OutcomeVerified: true)
+                ? _set?.Invoke(request) ?? PathSet(request, true)
                 : Press(request));
         _windows.Setup(w => w.IsWindow(It.IsAny<nint>())).Returns((nint h) => _open.Contains(h));
         _windows.Setup(w => w.IsWindowVisible(It.IsAny<nint>())).Returns((nint h) => _open.Contains(h));
@@ -91,23 +104,62 @@ public sealed class FileDialogServiceTests : IDisposable
         return new ElementActionResult(true, "invoke", request.Ref, (long)Dialog, ElementActionStatus.Done, ElementActionMethod.Invoke);
     }
 
-    /// <summary>The file dialog closes; after a save the application writes the file at the path typed, unless a test says it does not.</summary>
+    /// <summary>
+    /// The file dialog closes; after a save the application writes the file at the path typed (or under its name in the
+    /// folder a test says it saves in), unless a test says it does not.
+    /// </summary>
     private void DialogCloses()
     {
         _open.Remove(Dialog);
         if (_applicationSaves && _action == FileDialogAction.Save &&
             _acted.LastOrDefault(a => a.Action == ElementActionKind.SetValue)?.Value is { } typed)
         {
-            File.WriteAllText(typed, "saved by the application");
+            File.WriteAllText(_savesIn == null ? typed : Path.Combine(_savesIn, Path.GetFileName(typed)), "saved by the application");
         }
     }
+
+    /// <summary>
+    /// set_value's result: whether the box read back as the path (null: it could not be read), and what it held. The
+    /// method is the one the request's mode asks for.
+    /// </summary>
+    private static ElementActionResult PathSet(ElementActionRequest request, bool? holdsThePath, string? held = null) => new(
+        true, "set_value", request.Ref, (long)Dialog, ElementActionStatus.Done,
+        request.Mode == ElementValueMode.Type ? ElementActionMethod.Keyboard : ElementActionMethod.Value,
+        After: holdsThePath == null ? null : new ElementState("File name:", true, false, Value: holdsThePath == true ? request.Value : held),
+        OutcomeVerified: holdsThePath);
 
     private FileDialogService CreateSut(IWindowService? windowService = null, TimeSpan? writeWait = null) => new(
         _dialogs.Object, _search.Object, _actions.Object, _popups.Object, _windows.Object, _guard.Object, _session.Object, windowService)
     {
         PollInterval = TimeSpan.FromMilliseconds(5),
-        WriteWait = writeWait ?? TimeSpan.FromMilliseconds(300)
+        WriteWait = writeWait ?? TimeSpan.FromMilliseconds(300),
+        PlaceWait = _placeWait,
+        FolderExists = _folderExists,
+        UsualSaveFolders = _usualSaveFolders
     };
+
+    /// <summary>The call's time for a save that ends unconfirmed, which is waited out: short, so the wait is <see cref="FileDialogService.MinWriteWait"/>.</summary>
+    private static readonly TimeSpan ShortTimeout = TimeSpan.FromMilliseconds(300);
+
+    /// <summary>The press closes the dialog, and the application then does what a test says (writes a file, or starts to).</summary>
+    private void PressCloses(Action thenTheApplication) => _press = request =>
+    {
+        _open.Remove(Dialog);
+        thenTheApplication();
+        return new ElementActionResult(true, "invoke", request.Ref, (long)Dialog, ElementActionStatus.Done, ElementActionMethod.Invoke);
+    };
+
+    /// <summary>A folder other than the path's, such as the one a dialog shows; <paramref name="addressBar"/> makes it the dialog's.</summary>
+    private string AnotherFolder(bool addressBar = false)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_folder, "Documents")).FullName;
+        if (addressBar)
+        {
+            _toolbars = [Element("w2e6", "Up band toolbar", "1001", "ToolBar"), Element("w2e7", $"Adresse: {folder}", "1001", "ToolBar")];
+        }
+
+        return folder;
+    }
 
     private static FoundElement Element(string elementRef, string? name, string automationId, string controlType) =>
         new(elementRef, name, controlType, automationId, null, null, null, true, false, []);
@@ -267,31 +319,120 @@ public sealed class FileDialogServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task ASaveThatClosesTheDialog_WithNoFileWrittenAtThePath_IsNoConfirmedSave()
+    public async Task ASaveThatClosesTheDialog_WithNoFileWrittenAtThePath_IsNoSuccess_ButSaveNotConfirmed()
     {
         // The application added its default extension, or writes the file later
         _applicationSaves = false;
+        AnotherFolder(addressBar: true);
+
+        var result = await CompleteAsync(NewFile, timeout: ShortTimeout);
+
+        result.Success.Should().BeFalse("a save whose file is not where it was asked for is no success");
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.SaveNotConfirmed));
+        result.Completed.Should().BeFalse("the dialog closed, but no save was seen");
+        (result.FinalPath, result.SavedPath).Should().Be((NewFile, null));
+        result.Error.Should().Contain("no file was written at finalPath").And.Contain("no confirmed save").And.Contain("check the file");
+        result.Warnings.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ASaveWrittenInTheFolderTheDialogShows_IsFileSavedElsewhere_WithTheFileWritten()
+    {
+        // Word's Save As dialog: the name of the path, in the folder the dialog showed (its address bar names it)
+        _savesIn = AnotherFolder(addressBar: true);
+
+        var result = await CompleteAsync(NewFile);
+
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.FileSavedElsewhere));
+        (result.Completed, result.FinalPath, result.SavedPath).Should().Be((false, NewFile, Path.Combine(_savesIn, "report.txt")));
+        result.Error.Should().Contain("no file was written at finalPath").And.Contain("savedPath");
+        File.Exists(NewFile).Should().BeFalse();
+        _queries.Should().OnlyContain(q => q.WindowHandle == Dialog);
+    }
+
+    [Fact]
+    public async Task ASaveThatRewritesAFileInAUsualSaveFolder_IsFileSavedElsewhere_ThoughTheAddressBarNamesNoFolder()
+    {
+        // The address bar shows a name only ("Address: Documents"); the application rewrote its file in Documents
+        _savesIn = AnotherFolder();
+        _toolbars = [Element("w2e7", "Address: Documents", "1001", "ToolBar")];
+        _usualSaveFolders = [_savesIn, _folder];
+        var other = Path.Combine(_savesIn, "report.txt");
+        File.WriteAllText(other, "x");
+        File.SetLastWriteTimeUtc(other, DateTime.UtcNow.AddHours(-1));
+
+        var result = await CompleteAsync(NewFile);
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.FileSavedElsewhere));
+        result.SavedPath.Should().Be(other);
+    }
+
+    [Fact]
+    public async Task AFileOfThePathsName_ThatWasInTheDialogsFolderBefore_IsNotTakenForTheSave()
+    {
+        _applicationSaves = false;
+        var folder = AnotherFolder(addressBar: true);
+        File.WriteAllText(Path.Combine(folder, "report.txt"), "an older file of the same name");
+
+        var result = await CompleteAsync(NewFile, timeout: ShortTimeout);
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.SaveNotConfirmed));
+        result.SavedPath.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ASaveSeenAtThePath_IsCompleted_WhateverFolderTheDialogShowed()
+    {
+        var folder = AnotherFolder(addressBar: true);
+        _usualSaveFolders = [folder];
+        File.WriteAllText(Path.Combine(folder, "report.txt"), "an older file of the same name");
 
         var result = await CompleteAsync(NewFile);
 
         result.Success.Should().BeTrue(result.Error);
-        result.Completed.Should().BeFalse("the dialog closed, but no save was seen");
-        result.Warnings.Should().ContainSingle(w => w.Contains("no file was written at finalPath") && w.Contains("no confirmed save"));
+        (result.Completed, result.FinalPath, result.SavedPath).Should().Be((true, NewFile, null));
+        result.Warnings.Should().BeNull();
     }
 
     [Fact]
-    public async Task ASaveIntoAnOpenDialog_ThatClosesWithoutRewritingTheFile_IsNoConfirmedSave()
+    public async Task AnAddressBarThatCannotBeRead_LeavesTheSaveAsItIs()
+    {
+        _search.Setup(s => s.FindAsync(It.Is<ElementQuery>(q => q.ControlTypes != null && q.ControlTypes.Contains("ToolBar")), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FindElementsResult(false, (long)Dialog, null, 0, false, null, 1, Error: "The search timed out.",
+                ErrorCode: UIElementErrorCode.OperationTimedOut));
+
+        var result = await CompleteAsync(NewFile);
+
+        result.Success.Should().BeTrue(result.Error);
+        result.Completed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AnOpen_LooksForNoOtherPlaces()
+    {
+        _combos = [Element("w2e4", "File name:", "1148", "ComboBox")];
+
+        var result = await CompleteAsync(ExistingFile(), FileDialogAction.Open);
+
+        result.Success.Should().BeTrue(result.Error);
+        _queries.Should().NotContain(q => q.ControlTypes != null && q.ControlTypes.Contains("ToolBar"));
+    }
+
+    [Fact]
+    public async Task ASaveIntoAnOpenDialog_ThatClosesWithoutRewritingTheFile_IsSaveNotConfirmed()
     {
         // An Open dialog (or an old-style Save As dialog: both have the ComboBox 1148) took the path; Open read the file
         _combos = [Element("w2e4", "File name:", "1148", "ComboBox")];
         var file = ExistingFile();
         _applicationSaves = false;
 
-        var result = await CompleteAsync(file, overwrite: true);
+        var result = await CompleteAsync(file, overwrite: true, timeout: ShortTimeout);
 
-        result.Success.Should().BeTrue(result.Error);
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.SaveNotConfirmed));
         result.Completed.Should().BeFalse();
-        result.Warnings.Should().ContainSingle(w => w.Contains("not rewritten") && w.Contains("Open dialog"));
+        result.Error.Should().Contain("not rewritten").And.Contain("Open dialog");
     }
 
     [Fact]
@@ -322,6 +463,132 @@ public sealed class FileDialogServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ASaveWrittenLaterThanTheShortWait_IsStillConfirmed_WhileTheCallHasTime()
+    {
+        // A large document, a print to a file, a folder on a network: nothing is at the path, or anywhere else, when the
+        // short wait ends
+        var write = Task.CompletedTask;
+        PressCloses(() => write = Task.Delay(200).ContinueWith(_ => File.WriteAllText(NewFile, "x"), TaskScheduler.Default));
+
+        _action = FileDialogAction.Save;
+        var result = await CreateSut(writeWait: TimeSpan.FromMilliseconds(20))
+            .CompleteAsync(new FileDialogRequest(Dialog, NewFile, FileDialogAction.Save, Timeout: TimeSpan.FromSeconds(10)));
+        await write.WaitAsync(TimeSpan.FromSeconds(10));
+
+        result.Success.Should().BeTrue(result.Error);
+        (result.Completed, result.FinalPath).Should().Be((true, NewFile));
+        result.Warnings.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ASaveWhoseDialogClosesWhenTheCallsTimeIsUsedUp_IsStillWaitedForItsFile()
+    {
+        // One look at the file in the moment the dialog closes is no wait: the application writes it after that
+        _applicationSaves = false;
+
+        var result = await CompleteAsync(NewFile, timeout: TimeSpan.FromMilliseconds(1));
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.SaveNotConfirmed));
+        result.Error.Should().Contain($"within {FileDialogService.MinWriteWait.TotalMilliseconds:0} ms");
+        result.ElapsedMilliseconds.Should().BeGreaterThanOrEqualTo(FileDialogService.MinWriteWait.TotalMilliseconds - 50);
+    }
+
+    [Fact]
+    public async Task ASaveUnderThePathsNameWithAnExtensionAdded_IsCompleted_WithThatFileAsFinalPath_AndAWarning()
+    {
+        // Notepad adds .txt to a name without an extension; an older file of a longer name is not the save
+        var path = Path.Combine(_folder, "notes");
+        File.WriteAllText(path + ".bak", "an older file");
+        PressCloses(() => File.WriteAllText(path + ".txt", "saved by the application"));
+
+        var result = await CompleteAsync(path);
+
+        result.Success.Should().BeTrue(result.Error);
+        (result.Completed, result.FinalPath, result.SavedPath).Should().Be((true, path + ".txt", null));
+        result.Warnings.Should().ContainSingle(w => w.Contains("added to the file name") && w.Contains($"'{path}'") && w.Contains($"'{path}.txt'"));
+        File.Exists(path).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task SeveralFilesWrittenUnderLongerNames_AreNoConfirmedSave_AndAreNamed()
+    {
+        var path = Path.Combine(_folder, "notes");
+        PressCloses(() =>
+        {
+            File.WriteAllText(path + ".txt", "saved by the application");
+            File.WriteAllText(path + ".txt.tmp", "written by the application too");
+        });
+
+        var result = await CompleteAsync(path, timeout: ShortTimeout);
+
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.SaveNotConfirmed));
+        (result.Completed, result.FinalPath, result.SavedPath).Should().Be((false, path, null));
+        result.Error.Should().Contain($"'{path}.txt'").And.Contain($"'{path}.txt.tmp'").And.Contain("no confirmed save");
+    }
+
+    [Fact]
+    public async Task AnAddressBarThatNamesAFolderThatDoesNotExist_IsNoOtherPlace()
+    {
+        _applicationSaves = false;
+        var missing = Path.Combine(_folder, "Gone");
+        var asked = new System.Collections.Concurrent.ConcurrentBag<string>();
+        _folderExists = folder =>
+        {
+            asked.Add(folder);
+            return Directory.Exists(folder);
+        };
+        _toolbars = [Element("w2e7", $"Adresse: {missing}", "1001", "ToolBar")];
+        PressCloses(() =>
+        {
+            // The folder made after the press, and a file of the path's name in it: not looked at
+            Directory.CreateDirectory(missing);
+            File.WriteAllText(Path.Combine(missing, "report.txt"), "x");
+        });
+
+        var result = await CompleteAsync(NewFile, timeout: ShortTimeout);
+
+        asked.Should().Contain(missing);
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.SaveNotConfirmed));
+        result.SavedPath.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task APlaceThatDoesNotAnswerInTime_IsLeftOut_AndHoldsNeitherThePressNorTheOtherPlacesUp()
+    {
+        // The folder the dialog shows is on a share that cannot be reached; the application saved on the Desktop
+        var shown = AnotherFolder(addressBar: true);
+        _savesIn = Directory.CreateDirectory(Path.Combine(_folder, "Desktop")).FullName;
+        _usualSaveFolders = [_savesIn];
+        _placeWait = TimeSpan.FromMilliseconds(50);
+        using var reached = new ManualResetEventSlim();
+        _folderExists = folder =>
+        {
+            if (folder == shown)
+            {
+                reached.Wait(TimeSpan.FromSeconds(30));
+            }
+
+            return Directory.Exists(folder);
+        };
+
+        FileDialogResult result;
+        try
+        {
+            result = await CompleteAsync(NewFile);
+        }
+        finally
+        {
+            reached.Set();
+        }
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.FileSavedElsewhere));
+        result.SavedPath.Should().Be(Path.Combine(_savesIn, "report.txt"));
+        result.ElapsedMilliseconds.Should().BeLessThan(10_000, "the folder that does not answer is waited for 50 ms, not until it answers");
+        _queries.Single(q => q.ControlTypes is ["ToolBar"]).Timeout.Should().Be(FileDialogService.AddressBarTimeout);
+    }
+
+    [Fact]
     public async Task AnOpen_InASaveAsDialog_IsRefusedBeforeAnythingIsTyped()
     {
         // FileNameControlHost is the Save As dialog's box: its default button would save over the file to open
@@ -348,6 +615,65 @@ public sealed class FileDialogServiceTests : IDisposable
         result.Completed.Should().BeTrue();
         result.PromptHandled.Should().BeTrue();
         _answers.Should().ContainSingle().Which.Should().Be(new DialogResponseRequest(Prompt, "yes", false, _answers[0].Timeout));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Save_WithOverwrite_DoesNotAnswerAReplacePromptThatNamesNoFolder_WhileAnotherPlaceHoldsAFileOfThatName(bool inTheFolderShown)
+    {
+        // The application may not take the folder of the path (Word): its prompt then asks about the file of that name in
+        // the folder its dialog shows, or in its default folder, and Yes would replace that file
+        var file = ExistingFile();
+        var folder = AnotherFolder(addressBar: inTheFolderShown);
+        _usualSaveFolders = inTheFolderShown ? [] : [folder];
+        var twin = Path.Combine(folder, "report.txt");
+        File.WriteAllText(twin, "another report");
+        PressOpensThePrompt();
+        _promptContent = PromptContent(Yes, No);
+
+        var result = await CompleteAsync(file, overwrite: true);
+
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.DialogNotCompleted));
+        result.Prompt.Should().Be(_promptContent);
+        result.PromptHandled.Should().BeFalse();
+        result.Error.Should().Contain($"'{twin}'").And.Contain("not answered").And.Contain("respond_to_dialog");
+        _answers.Should().BeEmpty();
+        File.ReadAllText(twin).Should().Be("another report");
+    }
+
+    [Fact]
+    public async Task Save_WithOverwrite_AnswersAReplacePromptThatShowsTheFullPath_ThoughAnotherPlaceHoldsAFileOfThatName()
+    {
+        var file = ExistingFile();
+        var twin = Path.Combine(AnotherFolder(addressBar: true), "report.txt");
+        File.WriteAllText(twin, "another report");
+        PressOpensThePrompt();
+        _promptContent = YesNoPrompt($"{file} ist bereits vorhanden.", "Möchten Sie sie ersetzen?");
+
+        var result = await CompleteAsync(file, overwrite: true);
+
+        result.Success.Should().BeTrue(result.Error);
+        (result.Completed, result.PromptHandled).Should().Be((true, true));
+        _answers.Should().ContainSingle().Which.Button.Should().Be("yes");
+        File.ReadAllText(twin).Should().Be("another report");
+    }
+
+    [Fact]
+    public async Task AUsualSaveFolderThatIsThePathsFolder_IsNoOtherPlace_SoItsFileKeepsNoReplacePromptFromItsAnswer()
+    {
+        // The path is in Documents: the file there is the file to replace, not another file of its name
+        var file = ExistingFile();
+        _usualSaveFolders = [_folder, _folder.ToUpperInvariant() + Path.DirectorySeparatorChar];
+        PressOpensThePrompt();
+        _promptContent = PromptContent(Yes, No);
+
+        var result = await CompleteAsync(file, overwrite: true);
+
+        result.Success.Should().BeTrue(result.Error);
+        (result.Completed, result.PromptHandled).Should().Be((true, true));
+        _answers.Should().ContainSingle().Which.Button.Should().Be("yes");
     }
 
     [Fact]
@@ -689,17 +1015,108 @@ public sealed class FileDialogServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task APathThatDoesNotReadBack_PressesNothing()
+    public async Task ABoxThatKeepsOnlyPartOfThePathItsPatternSet_GetsThePathTyped_AndIsThenConfirmed()
     {
-        _actions.Setup(a => a.ActAsync(It.Is<ElementActionRequest>(r => r.Action == ElementActionKind.SetValue), It.IsAny<CancellationToken>()))
-            .Callback((ElementActionRequest request, CancellationToken _) => _acted.Add(request))
-            .ReturnsAsync((ElementActionRequest request, CancellationToken _) => new ElementActionResult(true, "set_value", request.Ref,
-                Status: ElementActionStatus.Done, Method: ElementActionMethod.Value, OutcomeVerified: false));
+        // Word's file name box (FileNameControlHost): what the Value pattern set did not stay; the path typed does
+        _set = request => request.Mode == ElementValueMode.Type ? PathSet(request, true) : PathSet(request, false, "ive ");
 
         var result = await CompleteAsync(NewFile);
 
-        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.DialogNotCompleted));
-        _acted.Should().ContainSingle();
+        result.Success.Should().BeTrue(result.Error);
+        (result.Completed, result.FinalPath).Should().Be((true, NewFile));
+        _acted.Select(a => (a.Ref, a.Action, a.Value, a.Mode)).Should().Equal(
+            ("w2e5", ElementActionKind.SetValue, NewFile, ElementValueMode.Value),
+            ("w2e5", ElementActionKind.SetValue, NewFile, ElementValueMode.Type),
+            ("w2e9", ElementActionKind.Invoke, null, ElementValueMode.Value));
+        result.Warnings.Should().ContainSingle(w => w.Contains("holds 'ive '") && w.Contains("was typed"));
+    }
+
+    [Fact]
+    public async Task ABoxThatCannotBeReadBack_GetsThePathTyped_AndIsConfirmedOnlyOnceItReadsAsThePath()
+    {
+        _set = request => PathSet(request, request.Mode == ElementValueMode.Type ? true : null);
+
+        var result = await CompleteAsync(NewFile);
+
+        result.Success.Should().BeTrue(result.Error);
+        _acted.Select(a => (a.Action, a.Mode)).Should().Equal(
+            (ElementActionKind.SetValue, ElementValueMode.Value), (ElementActionKind.SetValue, ElementValueMode.Type),
+            (ElementActionKind.Invoke, ElementValueMode.Value));
+        result.Warnings.Should().ContainSingle(w => w.Contains("could not be read back") && w.Contains("was typed"));
+    }
+
+    [Fact]
+    public async Task ABoxThatNeverHoldsThePath_IsFileNameNotSet_SaysWhatItHeld_AndNothingIsPressed()
+    {
+        _set = request => PathSet(request, false, request.Mode == ElementValueMode.Type ? "ive " + request.Value : "ive ");
+
+        var result = await CompleteAsync(NewFile);
+
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.FileNameNotSet));
+        result.Error.Should().Contain("holds 'ive '").And.Contain($"holds 'ive {NewFile}'").And.Contain("not pressed");
+        (result.Completed, result.FinalPath).Should().Be((false, null));
+        _acted.Select(a => (a.Action, a.Mode)).Should().Equal(
+            (ElementActionKind.SetValue, ElementValueMode.Value), (ElementActionKind.SetValue, ElementValueMode.Type));
+        File.Exists(NewFile).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ABoxThatCannotBeReadBackEitherWay_IsFileNameNotSet_AndNothingIsPressed()
+    {
+        _set = request => PathSet(request, null);
+
+        var result = await CompleteAsync(NewFile);
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.FileNameNotSet));
+        result.Error.Should().Contain("could not be read back");
+        _acted.Should().HaveCount(2).And.OnlyContain(a => a.Action == ElementActionKind.SetValue);
+    }
+
+    [Fact]
+    public async Task APathThatCannotBeTyped_PressesNothing_AndKeepsTheTypingsErrorCode()
+    {
+        _set = request => request.Mode == ElementValueMode.Type
+            ? new ElementActionResult(false, "set_value", request.Ref, Error: "Input is paused.", ErrorCode: "PausedByUser")
+            : PathSet(request, false, "ive ");
+
+        var result = await CompleteAsync(NewFile);
+
+        result.ErrorCode.Should().Be("PausedByUser");
+        result.Error.Should().Contain("holds 'ive '").And.Contain("Input is paused.").And.Contain("Nothing was pressed");
+        _acted.Should().HaveCount(2).And.OnlyContain(a => a.Action == ElementActionKind.SetValue);
+    }
+
+    [Fact]
+    public async Task InADialogOfTheAgentsHost_ThePathIsNotTyped()
+    {
+        // The user's yes was to the path set directly (the tool's question says so), not to keys typed into the host
+        _set = request => PathSet(request, false, "ive ");
+        _action = FileDialogAction.Save;
+        var approval = new HostTargetApproval(Dialog, 4242);
+
+        var result = await CreateSut().CompleteAsync(
+            new FileDialogRequest(Dialog, NewFile, FileDialogAction.Save, AllowHostTarget: true, Timeout: TimeSpan.FromSeconds(5)) { ConfirmedHost = approval });
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.FileNameNotSet));
+        result.Error.Should().Contain("holds 'ive '").And.Contain("not typed");
+        _acted.Should().ContainSingle().Which.Mode.Should().Be(ElementValueMode.Value);
+    }
+
+    [Fact]
+    public async Task InADialogOfTheAgentsHost_ABoxThatCannotBeReadBack_IsNotTypedIntoEither()
+    {
+        _set = request => PathSet(request, null);
+        _action = FileDialogAction.Save;
+        var approval = new HostTargetApproval(Dialog, 4242);
+
+        var result = await CreateSut().CompleteAsync(
+            new FileDialogRequest(Dialog, NewFile, FileDialogAction.Save, AllowHostTarget: true, Timeout: TimeSpan.FromSeconds(5)) { ConfirmedHost = approval });
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.FileNameNotSet));
+        result.Error.Should().Contain("could not be read back").And.Contain("not typed").And.Contain("not pressed");
+        _acted.Should().ContainSingle().Which.Mode.Should().Be(ElementValueMode.Value);
+        File.Exists(NewFile).Should().BeFalse();
     }
 
     [Fact]
