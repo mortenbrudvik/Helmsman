@@ -28,7 +28,9 @@ public class InputSimulationTools
     internal const string KeyboardWindowHandleDescription =
         "The window the input is for (handle from find_windows). Strongly recommended: the server brings it to the foreground " +
         "first and sends the keys only while it, or a dialog it owns, is the foreground window (otherwise errorCode " +
-        "TargetNotForeground, or BlockedByModal when a modal dialog disables it). A child window's handle stands for its " +
+        "TargetNotForeground, or BlockedByModal when a modal dialog disables it). A dialog of its application that is already " +
+        "in front (Word's Find and Replace) stays in front and gets the keys, with a warning; a chord that closes, quits or " +
+        "locks is refused there. A child window's handle stands for its " +
         "top-level window; click the field first to put the caret in it. Default: none";
 
     internal const string AllowHostTargetDescription =
@@ -446,9 +448,9 @@ public class InputSimulationTools
         var before = await ActionObservation.BeforeAsync(observe, target.WindowHandle, _desktopState, cancellationToken).ConfigureAwait(false);
         var result = await _inputService.TypeTextAsync(text, delayMs, target, releaseHeldModifiers, controlChars, method, cancellationToken)
             .ConfigureAwait(false);
-        return await ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow),
+        return await ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow, result.SentToDialogInFront),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (typed, observed) => typed with { Observed = observed },
-            _desktopState, _windowService, cancellationToken, ActionObservation.Attempted(before, result.ErrorCode.ToString()), (typed, changes) => typed with { Changes = changes }).ConfigureAwait(false);
+            _desktopState, _windowService, cancellationToken, Attempted(before, result.ErrorCode.ToString(), result.SentToDialogInFront), (typed, changes) => typed with { Changes = changes }).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "send_keys", Title = "Send Keys", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
@@ -493,9 +495,9 @@ public class InputSimulationTools
             .ConfigureAwait(false)).Apply(target);
         var before = await ActionObservation.BeforeAsync(observe, target.WindowHandle, _desktopState, cancellationToken).ConfigureAwait(false);
         var result = await _inputService.SendKeysAsync(keys, target, releaseHeldModifiers, delayMs, cancellationToken).ConfigureAwait(false);
-        return await ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow),
+        return await ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow, result.SentToDialogInFront),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (sent, observed) => sent with { Observed = observed },
-            _desktopState, _windowService, cancellationToken, ActionObservation.Attempted(before, result.ErrorCode.ToString()), (sent, changes) => sent with { Changes = changes }).ConfigureAwait(false);
+            _desktopState, _windowService, cancellationToken, Attempted(before, result.ErrorCode.ToString(), result.SentToDialogInFront), (sent, changes) => sent with { Changes = changes }).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "press_keys", Title = "Press Keys", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
@@ -562,9 +564,9 @@ public class InputSimulationTools
             throw new ToolErrorException(ToolErrorReporting.InvalidArgumentsErrorCode, $"{ex.Message} {NothingSent}");
         }
 
-        return await ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow),
+        return await ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow, result.SentToDialogInFront),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (pressed, observed) => pressed with { Observed = observed },
-            _desktopState, _windowService, cancellationToken, ActionObservation.Attempted(before, result.ErrorCode.ToString()), (pressed, changes) => pressed with { Changes = changes }).ConfigureAwait(false);
+            _desktopState, _windowService, cancellationToken, Attempted(before, result.ErrorCode.ToString(), result.SentToDialogInFront), (pressed, changes) => pressed with { Changes = changes }).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -633,6 +635,29 @@ public class InputSimulationTools
     /// </summary>
     private static long Acted(InputTarget target, WindowSummary? receiving) =>
         target.WindowHandle is { } named ? (long)named : receiving?.Handle ?? 0;
+
+    /// <summary>
+    /// The window keys were for, to observe after them: as <see cref="Acted(InputTarget, WindowSummary?)"/>, but the dialog of
+    /// the target's application they went to when they did (<paramref name="sentToDialog"/>, roadmap M7.11): what the keys
+    /// did is to be seen there, not in the target behind it.
+    /// </summary>
+    private static long Acted(InputTarget target, WindowSummary? receiving, bool sentToDialog) =>
+        sentToDialog && receiving != null ? receiving.Handle : Acted(target, receiving);
+
+    /// <summary>
+    /// observe 'changes' after keys: <see cref="ActionObservation.Attempted"/>'s baseline, without its state when the keys
+    /// went to a dialog of the target's application in front of the target (<paramref name="sentToDialog"/>). The read
+    /// before the keys was of the target, so there is no comparison: changed is null and observed is the dialog after the
+    /// keys, never a changed false from the window the keys did not go to.
+    /// </summary>
+    private static ObservationBaseline? Attempted(ObservationBaseline? before, string? errorCode, bool sentToDialog) =>
+        ActionObservation.Attempted(before, errorCode) is { State: not null } && sentToDialog
+            ? new ObservationBaseline(null, SentToDialogNotCompared)
+            : ActionObservation.Attempted(before, errorCode);
+
+    private const string SentToDialogNotCompared =
+        "changed is null: the input went to a dialog of the same application that was in front of the window read before " +
+        "the action (receivingWindow), so there is nothing to compare.";
 
     /// <summary>The result with the point as the call gave it, when that was not a screen point.</summary>
     private static ClickResult Echo(ClickResult result, RequestedPoint? requested) =>

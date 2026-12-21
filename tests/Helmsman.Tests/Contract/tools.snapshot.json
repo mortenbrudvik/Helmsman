@@ -5852,7 +5852,7 @@
             "default": 0
           },
           "windowHandle": {
-            "description": "The window the input is for (handle from find_windows). Strongly recommended: the server brings it to the foreground first and sends the keys only while it, or a dialog it owns, is the foreground window (otherwise errorCode TargetNotForeground, or BlockedByModal when a modal dialog disables it). A child window's handle stands for its top-level window; click the field first to put the caret in it. Default: none",
+            "description": "The window the input is for (handle from find_windows). Strongly recommended: the server brings it to the foreground first and sends the keys only while it, or a dialog it owns, is the foreground window (otherwise errorCode TargetNotForeground, or BlockedByModal when a modal dialog disables it). A dialog of its application that is already in front (Word's Find and Replace) stays in front and gets the keys, with a warning; a chord that closes, quits or locks is refused there. A child window's handle stands for its top-level window; click the field first to put the caret in it. Default: none",
             "type": [
               "integer",
               "null"
@@ -7194,7 +7194,7 @@
             "type": "string"
           },
           "windowHandle": {
-            "description": "The window the input is for (handle from find_windows). Strongly recommended: the server brings it to the foreground first and sends the keys only while it, or a dialog it owns, is the foreground window (otherwise errorCode TargetNotForeground, or BlockedByModal when a modal dialog disables it). A child window's handle stands for its top-level window; click the field first to put the caret in it. Default: none",
+            "description": "The window the input is for (handle from find_windows). Strongly recommended: the server brings it to the foreground first and sends the keys only while it, or a dialog it owns, is the foreground window (otherwise errorCode TargetNotForeground, or BlockedByModal when a modal dialog disables it). A dialog of its application that is already in front (Word's Find and Replace) stays in front and gets the keys, with a warning; a chord that closes, quits or locks is refused there. A child window's handle stands for its top-level window; click the field first to put the caret in it. Default: none",
             "type": [
               "integer",
               "null"
@@ -8431,7 +8431,7 @@
             ]
           },
           "windowHandle": {
-            "description": "The window the input is for (handle from find_windows). Strongly recommended: the server brings it to the foreground first and sends the keys only while it, or a dialog it owns, is the foreground window (otherwise errorCode TargetNotForeground, or BlockedByModal when a modal dialog disables it). A child window's handle stands for its top-level window; click the field first to put the caret in it. Default: none",
+            "description": "The window the input is for (handle from find_windows). Strongly recommended: the server brings it to the foreground first and sends the keys only while it, or a dialog it owns, is the foreground window (otherwise errorCode TargetNotForeground, or BlockedByModal when a modal dialog disables it). A dialog of its application that is already in front (Word's Find and Replace) stays in front and gets the keys, with a warning; a chord that closes, quits or locks is refused there. A child window's handle stands for its top-level window; click the field first to put the caret in it. Default: none",
             "type": [
               "integer",
               "null"

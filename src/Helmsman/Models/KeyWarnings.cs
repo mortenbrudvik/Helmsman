@@ -2,7 +2,8 @@ namespace Helmsman.Models;
 
 /// <summary>
 /// The warnings a send_keys or press_keys call can carry about the keys that went out (issues #8 to #10), when it went
-/// through or stopped part way: some of its keys may not have done what they look like. Each starts with a stable code and a
+/// through or stopped part way: some of its keys may not have done what they look like, or they went to a dialog in front
+/// of the window the call named. Each starts with a stable code and a
 /// colon, as the captures' warnings do (<see cref="CaptureWarnings"/>), so an agent can match on the code; the rest of the
 /// sentence says what happened and what to do.
 /// </summary>
@@ -37,6 +38,13 @@ public static class KeyWarnings
     /// nothing is said when the layout could not be read, or an accent already waited (the dead key then types it).
     /// </summary>
     public const string DeadKeyPressed = "DeadKeyPressed";
+
+    /// <summary>
+    /// The keys went to a dialog of the target's application that was in front of the target and that the target does not
+    /// own (Word's Find and Replace over a document), not to the window windowHandle names, which was not brought to the
+    /// front. receivingWindow is that dialog. type_text says the same in its warning.
+    /// </summary>
+    public const string SentToDialogInFront = "SentToDialogInFront";
 
     /// <summary>"Code: text".</summary>
     public static string Format(string code, string text) => $"{code}: {text}";

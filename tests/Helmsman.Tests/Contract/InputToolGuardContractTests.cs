@@ -89,7 +89,11 @@ public class InputToolGuardContractTests
         _input.Verify(i => i.SetCursorPos(It.IsAny<int>(), It.IsAny<int>()), Times.Never);
     }
 
-    private Task<InProcessMcpServer> StartServerAsync()
+    /// <param name="runSteps">True to serve run_steps beside the input tools, over the same session and windows.</param>
+    /// <param name="pasteClipboard">The clipboard type_text pastes through; null for a server that only types.</param>
+    /// <param name="desktopState">What observe reads; null for tools without observations.</param>
+    private Task<InProcessMcpServer> StartServerAsync(bool runSteps = false, IPasteClipboard? pasteClipboard = null,
+        IDesktopStateService? desktopState = null)
     {
         var monitors = TestDataFactory.CreateMockMonitorService(
             [TestDataFactory.CreateMonitorInfo(boundsX: 0, boundsY: 0, boundsWidth: 1920, boundsHeight: 1080)]);
@@ -99,11 +103,20 @@ public class InputToolGuardContractTests
             new TargetPolicy(TargetPolicySettings.Default, Permissive.Windows), InputGuardOptions.Default);
         var session = new InputSession(_input.Object);
         var service = new InputSimulationService(monitors.Object, _input.Object, guard, session, Permissive.PasteGuard,
-            Permissive.Takeover, hitTest: _hitTest.Object, systemInfo: _systemInfo.Object);
+            Permissive.Takeover, hitTest: _hitTest.Object, systemInfo: _systemInfo.Object, pasteClipboard: pasteClipboard,
+            pasteSettleTime: TimeSpan.Zero);
         return InProcessMcpServer.StartAsync(
             [],
-            builder => builder.AddToolErrorReporting().WithServerTools(new InputSimulationTools(service, Mock.Of<ICoordinateSpaceResolver>(),
-                new HostTargetConfirmation(guard, session))));
+            builder =>
+            {
+                builder.AddToolErrorReporting().WithServerTools(new InputSimulationTools(service, Mock.Of<ICoordinateSpaceResolver>(),
+                    new HostTargetConfirmation(guard, session), desktopState: desktopState));
+                if (runSteps)
+                {
+                    builder.WithServerTools(new StepSequenceTools(session, _windowService.Object, Mock.Of<IElementRegistry>(),
+                        InputGuardOptions.Default, Permissive.Takeover));
+                }
+            });
     }
 
     private static JsonElement ParsePayload(CallToolResult result)
@@ -640,5 +653,402 @@ public class InputToolGuardContractTests
         payload.GetProperty("errorCode").GetString().Should().Be(ToolErrorReporting.InvalidArgumentsErrorCode);
         payload.GetProperty("error").GetString().Should().Contain(message).And.Contain("Nothing was scrolled");
         VerifyNothingSent();
+    }
+
+    private static readonly nint HiddenOwner = 0x280;
+    private static readonly nint FindBox = 0x290;
+
+    /// <summary>
+    /// Word's Find and Replace over a document (backlog M7.11): a dialog of Notepad's process and UI thread that a hidden
+    /// window of the process owns, not the Notepad window. It is in front.
+    /// </summary>
+    private void ApplicationDialogInFront()
+    {
+        Window(HiddenOwner, NotepadPid, "notepad", "");
+        Window(FindBox, NotepadPid, "notepad", "Find and Replace");
+        _windows.Setup(w => w.GetWindow(FindBox, 4)).Returns(HiddenOwner); // GW_OWNER
+        _windows.Setup(w => w.IsWindowVisible(It.IsAny<nint>())).Returns((nint window) => window != HiddenOwner);
+        _windows.Setup(w => w.GetWindowThreadId(It.Is<nint>(h => h == Notepad || h == FindBox || h == HiddenOwner))).Returns(2002u);
+        _inFront = FindBox;
+    }
+
+    private static string SentToDialog(string what) =>
+        $"'Find and Replace' (notepad, handle {FindBox}), a dialog of the same application, was in front of window {Notepad}, so the " +
+        $"{what} went to that dialog and window {Notepad} was not brought to the front. To send {what} to window {Notepad} itself, " +
+        "bring it to the front with focus_window first.";
+
+    [Fact]
+    public async Task TypeText_WithWindowHandle_ADialogOfItsApplicationInFront_TypesIntoTheDialog_AndSaysSo()
+    {
+        // Arrange - the document is named, and the dialog the caller opened from it is in front
+        ApplicationDialogInFront();
+        await using var server = await StartServerAsync();
+
+        // Act
+        var payload = ParsePayload(await server.CallToolAsync("type_text", new Dictionary<string, object?>
+        {
+            ["text"] = "needle",
+            ["method"] = "unicode",
+            ["windowHandle"] = (long)Notepad
+        }));
+
+        // Assert - the dialog stays in front and gets the text; the result names it and says why
+        payload.GetProperty("success").GetBoolean().Should().BeTrue();
+        payload.GetProperty("charactersTyped").GetInt32().Should().Be(6);
+        var receiving = payload.GetProperty("receivingWindow");
+        receiving.GetProperty("handle").GetInt64().Should().Be(FindBox);
+        receiving.GetProperty("title").GetString().Should().Be("Find and Replace");
+        payload.GetProperty("foregroundAfter").GetProperty("handle").GetInt64().Should().Be(FindBox);
+        payload.GetProperty("warning").GetString().Should().Be(SentToDialog("text"));
+        _foreground.Verify(f => f.EnsureForeground(It.IsAny<nint>(), It.IsAny<int>()), Times.Never);
+        _input.Verify(i => i.SendInput(It.IsAny<IReadOnlyList<InputEvent>>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("press_keys", "alt+f esc")]
+    [InlineData("send_keys", "%f{ESC}")]
+    public async Task KeyTools_WithWindowHandle_ADialogOfItsApplicationInFront_SendTheKeysToTheDialog_AndSaySo(string tool, string keys)
+    {
+        // Arrange
+        ApplicationDialogInFront();
+        await using var server = await StartServerAsync();
+
+        // Act
+        var payload = ParsePayload(await server.CallToolAsync(tool, new Dictionary<string, object?>
+        {
+            ["keys"] = keys,
+            ["windowHandle"] = (long)Notepad
+        }));
+
+        // Assert
+        payload.GetProperty("success").GetBoolean().Should().BeTrue();
+        payload.GetProperty("keysSent").GetInt32().Should().Be(2);
+        payload.GetProperty("receivingWindow").GetProperty("handle").GetInt64().Should().Be(FindBox);
+        payload.GetProperty("warnings").EnumerateArray().Select(w => w.GetString()).Should()
+            .Contain($"{KeyWarnings.SentToDialogInFront}: {SentToDialog("keys")}");
+        _foreground.Verify(f => f.EnsureForeground(It.IsAny<nint>(), It.IsAny<int>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("press_keys", "ctrl+w")]
+    [InlineData("press_keys", "alt+f4")]
+    [InlineData("send_keys", "^q")]
+    [InlineData("press_keys", "a ctrl+w")] // later in the sequence: the keys before it are not sent either
+    [InlineData("send_keys", "a^w")]
+    public async Task KeyTools_WithWindowHandle_ADialogOfItsApplicationInFront_RefuseAChordThatClosesOrQuits(string tool, string keys)
+    {
+        // Arrange - windowHandle names the document; the chord would reach the dialog, which the caller did not name
+        ApplicationDialogInFront();
+        await using var server = await StartServerAsync();
+
+        // Act
+        var payload = ParsePayload(await server.CallToolAsync(tool, new Dictionary<string, object?>
+        {
+            ["keys"] = keys,
+            ["windowHandle"] = (long)Notepad
+        }));
+
+        // Assert - nothing is sent and nothing comes to the front
+        payload.GetProperty("success").GetBoolean().Should().BeFalse();
+        payload.GetProperty("errorCode").GetString().Should().Be(nameof(InputErrorCode.DestructiveChordNeedsTarget));
+        payload.GetProperty("error").GetString().Should().Contain("'Find and Replace'").And.Contain("Nothing was sent");
+        payload.GetProperty("receivingWindow").GetProperty("handle").GetInt64().Should().Be(FindBox);
+        payload.TryGetProperty("warnings", out _).Should().BeFalse("nothing went to the dialog");
+        VerifyNothingSent();
+        _foreground.Verify(f => f.EnsureForeground(It.IsAny<nint>(), It.IsAny<int>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task TypeText_WithWindowHandle_TheDialogOfItsApplicationCloses_StopsAndStillSaysWhereTheTextWent()
+    {
+        // Arrange - the dialog goes away after the first batch, and the document comes to the front
+        ApplicationDialogInFront();
+        var batches = 0;
+        _input.Setup(i => i.SendInput(It.IsAny<IReadOnlyList<InputEvent>>()))
+            .Returns((IReadOnlyList<InputEvent> events) =>
+            {
+                batches++;
+                _inFront = Notepad;
+                return (uint)events.Count;
+            });
+        await using var server = await StartServerAsync();
+
+        // Act
+        var payload = ParsePayload(await server.CallToolAsync("type_text", new Dictionary<string, object?>
+        {
+            ["text"] = "ab",
+            ["method"] = "unicode",
+            ["delayMs"] = 1,
+            ["windowHandle"] = (long)Notepad
+        }));
+
+        // Assert - one receiving window for what was typed: the rest is not typed into the document
+        payload.GetProperty("success").GetBoolean().Should().BeFalse();
+        payload.GetProperty("errorCode").GetString().Should().Be(nameof(InputErrorCode.TargetLostFocus));
+        payload.GetProperty("charactersTyped").GetInt32().Should().Be(1);
+        payload.GetProperty("receivingWindow").GetProperty("handle").GetInt64().Should().Be(FindBox);
+        payload.GetProperty("warning").GetString().Should().Be(SentToDialog("text"));
+        batches.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    public async Task TypeText_WithWindowHandle_ADialogOfItsApplicationInFront_APartlySentFirstBatch_StillSaysWhereItWent(
+        uint inserted, bool warned)
+    {
+        // Arrange - SendInput takes only part of the first batch, so no character is counted as typed
+        ApplicationDialogInFront();
+        var batches = 0;
+        _input.Setup(i => i.SendInput(It.IsAny<IReadOnlyList<InputEvent>>()))
+            .Returns((IReadOnlyList<InputEvent> events) => batches++ == 0 ? inserted : (uint)events.Count);
+        await using var server = await StartServerAsync();
+
+        // Act
+        var payload = ParsePayload(await server.CallToolAsync("type_text", new Dictionary<string, object?>
+        {
+            ["text"] = "needle",
+            ["method"] = "unicode",
+            ["windowHandle"] = (long)Notepad
+        }));
+
+        // Assert - one event in the dialog is input in the dialog; none is not
+        payload.GetProperty("success").GetBoolean().Should().BeFalse();
+        payload.GetProperty("errorCode").GetString().Should().Be(nameof(InputErrorCode.SendInputFailed));
+        payload.GetProperty("receivingWindow").GetProperty("handle").GetInt64().Should().Be(FindBox);
+        if (warned)
+        {
+            payload.GetProperty("warning").GetString().Should().Be(SentToDialog("text"));
+        }
+        else
+        {
+            payload.TryGetProperty("warning", out _).Should().BeFalse("nothing went to the dialog");
+        }
+    }
+
+    [Theory]
+    [InlineData("press_keys", "alt+f esc", 1, true)]
+    [InlineData("send_keys", "%f{ESC}", 1, true)]
+    [InlineData("press_keys", "alt+f esc", 0, false)]
+    [InlineData("send_keys", "%f{ESC}", 0, false)]
+    public async Task KeyTools_WithWindowHandle_ADialogOfItsApplicationInFront_APartlySentFirstBatch_StillSaysWhereItWent(
+        string tool, string keys, uint inserted, bool warned)
+    {
+        // Arrange
+        ApplicationDialogInFront();
+        var batches = 0;
+        _input.Setup(i => i.SendInput(It.IsAny<IReadOnlyList<InputEvent>>()))
+            .Returns((IReadOnlyList<InputEvent> events) => batches++ == 0 ? inserted : (uint)events.Count);
+        await using var server = await StartServerAsync();
+
+        // Act
+        var payload = ParsePayload(await server.CallToolAsync(tool, new Dictionary<string, object?>
+        {
+            ["keys"] = keys,
+            ["windowHandle"] = (long)Notepad
+        }));
+
+        // Assert
+        payload.GetProperty("success").GetBoolean().Should().BeFalse();
+        payload.GetProperty("errorCode").GetString().Should().Be(nameof(InputErrorCode.SendInputFailed));
+        payload.GetProperty("keysSent").GetInt32().Should().Be(0);
+        var warnings = payload.TryGetProperty("warnings", out var list) ? list.EnumerateArray().Select(w => w.GetString()).ToList() : [];
+        warnings.Count(w => w == $"{KeyWarnings.SentToDialogInFront}: {SentToDialog("keys")}").Should().Be(warned ? 1 : 0);
+    }
+
+    /// <summary>A paste clipboard over a fake clipboard, for a server whose type_text can paste.</summary>
+    private PasteClipboard PasteClipboardOver(FakeClipboardWrapper clipboard) =>
+        new(clipboard, new ClipboardOrigin(clipboard, Permissive.Windows, new ManualClock(), Timeout.InfiniteTimeSpan), _windows.Object);
+
+    [Theory]
+    [InlineData("paste", 6)]
+    [InlineData("auto", 250)]
+    public async Task TypeText_WithWindowHandle_ADialogOfItsApplicationInFront_PastesIntoTheDialog_AndSaysSoOnce(string method, int length)
+    {
+        // Arrange - an empty clipboard, which is lent
+        ApplicationDialogInFront();
+        var clipboard = new FakeClipboardWrapper();
+        await using var server = await StartServerAsync(pasteClipboard: PasteClipboardOver(clipboard));
+
+        // Act
+        var payload = ParsePayload(await server.CallToolAsync("type_text", new Dictionary<string, object?>
+        {
+            ["text"] = new string('x', length),
+            ["method"] = method,
+            ["windowHandle"] = (long)Notepad
+        }));
+
+        // Assert - Ctrl+V went to the dialog, and the warning is there once and alone
+        payload.GetProperty("success").GetBoolean().Should().BeTrue(payload.ToString());
+        payload.GetProperty("method").GetString().Should().Be("paste");
+        payload.GetProperty("receivingWindow").GetProperty("handle").GetInt64().Should().Be(FindBox);
+        payload.GetProperty("warning").GetString().Should().Be(SentToDialog("text"));
+        clipboard.Replacements.Should().HaveCount(2, "the text was lent to the clipboard and what it held was put back");
+        _input.Verify(i => i.SendInput(It.IsAny<IReadOnlyList<InputEvent>>()), Times.Once);
+        _foreground.Verify(f => f.EnsureForeground(It.IsAny<nint>(), It.IsAny<int>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task TypeText_Auto_WithWindowHandle_ADialogOfItsApplicationInFront_TypedInsteadOfPasted_SaysBothOnce()
+    {
+        // Arrange - the clipboard holds an image, which is never replaced: auto types the text
+        ApplicationDialogInFront();
+        var clipboard = new FakeClipboardWrapper();
+        clipboard.UserCopies("caption");
+        clipboard.OtherFormats = true;
+        await using var server = await StartServerAsync(pasteClipboard: PasteClipboardOver(clipboard));
+
+        // Act
+        var payload = ParsePayload(await server.CallToolAsync("type_text", new Dictionary<string, object?>
+        {
+            ["text"] = new string('x', 250),
+            ["method"] = "auto",
+            ["windowHandle"] = (long)Notepad
+        }));
+
+        // Assert - why it was typed, then where it went
+        payload.GetProperty("success").GetBoolean().Should().BeTrue(payload.ToString());
+        payload.GetProperty("method").GetString().Should().Be("unicode");
+        payload.GetProperty("charactersTyped").GetInt32().Should().Be(250);
+        payload.GetProperty("receivingWindow").GetProperty("handle").GetInt64().Should().Be(FindBox);
+        var warning = payload.GetProperty("warning").GetString()!;
+        warning.Should().StartWith("Typed instead of pasted:").And.EndWith(SentToDialog("text"));
+        warning.Split("a dialog of the same application").Should().HaveCount(2, "the dialog is named once");
+        clipboard.Replacements.Should().BeEmpty();
+    }
+
+    /// <summary>A read of <paramref name="window"/> that observe 'changes' can compare: one button, its states read.</summary>
+    private DesktopState StateOf(nint window) =>
+        new(true, window, _windowService.Object.GetWindowInfo(window)!.Title, new DesktopWindow(_inFront, "in front", "notepad", NotepadPid),
+            SessionLockState.Unlocked, null, null, new DesktopInputState(false), null, null, null,
+            new DesktopElements("w1e1 Button 'Find Next' @10,40 80x24", 1, false, null, ElementSearchScope.Window)
+            {
+                Stamps = [new ElementStamp()]
+            }, null, [new DesktopStateError("focus", "ElementNotFound", "No element has keyboard focus.")], 9);
+
+    /// <summary>A desktop state service whose reads are of the window asked for (the window in front without one), listed in <paramref name="read"/>.</summary>
+    private IDesktopStateService DesktopStateReads(List<nint?> read)
+    {
+        var desktopState = new Mock<IDesktopStateService>();
+        desktopState.Setup(s => s.GetStateAsync(It.IsAny<DesktopStateRequest>(), It.IsAny<CancellationToken>()))
+            .Callback((DesktopStateRequest request, CancellationToken _) => read.Add(request.Window))
+            .ReturnsAsync((DesktopStateRequest request, CancellationToken _) => new DesktopStateSnapshot(StateOf(request.Window ?? _inFront), null));
+        return desktopState.Object;
+    }
+
+    [Theory]
+    [InlineData("type_text", "text", "needle")]
+    [InlineData("press_keys", "keys", "alt+f esc")]
+    [InlineData("send_keys", "keys", "%f{ESC}")]
+    public async Task KeyboardTools_ObserveChanges_ADialogOfTheTargetsApplicationInFront_ReadTheDialog_AndNeverSayUnchanged(
+        string tool, string parameter, string value)
+    {
+        // Arrange - nothing the reads return ever differs: compared, the target window would be "changed: false"
+        ApplicationDialogInFront();
+        var read = new List<nint?>();
+        await using var server = await StartServerAsync(desktopState: DesktopStateReads(read));
+
+        // Act
+        var payload = ParsePayload(await server.CallToolAsync(tool, new Dictionary<string, object?>
+        {
+            [parameter] = value,
+            ["windowHandle"] = (long)Notepad,
+            ["observe"] = "changes"
+        }));
+
+        // Assert - the read before was of the target, so nothing is compared: the dialog is read after the keys instead
+        payload.GetProperty("success").GetBoolean().Should().BeTrue(payload.ToString());
+        payload.GetProperty("receivingWindow").GetProperty("handle").GetInt64().Should().Be(FindBox);
+        var changes = payload.GetProperty("changes");
+        (changes.TryGetProperty("changed", out var changed) && changed.ValueKind != JsonValueKind.Null).Should().BeFalse("changed is null, not false");
+        changes.GetProperty("windowHandle").GetInt64().Should().Be(FindBox);
+        changes.GetProperty("warning").GetString().Should().Contain("went to a dialog of the same application")
+            .And.EndWith("Observed is the read after it.");
+        payload.GetProperty("observed").GetProperty("windowHandle").GetInt64().Should().Be(FindBox);
+        read.Should().Equal(Notepad, FindBox);
+    }
+
+    [Fact]
+    public async Task TypeText_ObserveState_ADialogOfTheTargetsApplicationInFront_ObservesTheDialog()
+    {
+        // Arrange
+        ApplicationDialogInFront();
+        var read = new List<nint?>();
+        await using var server = await StartServerAsync(desktopState: DesktopStateReads(read));
+
+        // Act
+        var payload = ParsePayload(await server.CallToolAsync("type_text", new Dictionary<string, object?>
+        {
+            ["text"] = "needle",
+            ["method"] = "unicode",
+            ["windowHandle"] = (long)Notepad,
+            ["observe"] = "state"
+        }));
+
+        // Assert
+        payload.GetProperty("observed").GetProperty("windowHandle").GetInt64().Should().Be(FindBox);
+        read.Should().Equal(FindBox);
+    }
+
+    [Fact]
+    public async Task TypeText_ObserveChanges_TargetInFront_StillComparesTheTarget()
+    {
+        // Arrange - no dialog: the named window gets the text and is compared, as always
+        _inFront = Notepad;
+        var read = new List<nint?>();
+        await using var server = await StartServerAsync(desktopState: DesktopStateReads(read));
+
+        // Act
+        var payload = ParsePayload(await server.CallToolAsync("type_text", new Dictionary<string, object?>
+        {
+            ["text"] = "needle",
+            ["method"] = "unicode",
+            ["windowHandle"] = (long)Notepad,
+            ["observe"] = "changes"
+        }));
+
+        // Assert
+        var changes = payload.GetProperty("changes");
+        changes.GetProperty("changed").GetBoolean().Should().BeFalse();
+        changes.GetProperty("windowHandle").GetInt64().Should().Be(Notepad);
+        read.Should().OnlyContain(window => window == Notepad);
+    }
+
+    [Fact]
+    public async Task RunSteps_StepsThatNameNoWindow_ADialogOfTheRunsWindowsApplicationInFront_GoToTheDialog_AndSaySo()
+    {
+        // Arrange - the run is on the document; its steps name no window, so each gets the document as windowHandle
+        ApplicationDialogInFront();
+        _windowService.Setup(s => s.GetForegroundWindow()).Returns(() => _windowService.Object.GetWindowInfo(_inFront));
+        await using var server = await StartServerAsync(runSteps: true);
+
+        // Act
+        var result = await server.CallToolAsync("run_steps", new Dictionary<string, object?>
+        {
+            ["window"] = new Dictionary<string, object?> { ["handle"] = (long)Notepad },
+            ["steps"] = JsonSerializer.Deserialize<JsonElement>("""
+                [
+                  { "tool": "type_text", "args": { "text": "needle", "method": "unicode" } },
+                  { "tool": "press_keys", "args": { "keys": "alt+f esc" } }
+                ]
+                """)
+        });
+
+        // Assert - both steps reach the dialog, each says so (the last step in its result, which the run returns), and the
+        // document is never brought to the front
+        var text = result.Content.OfType<TextContentBlock>().Single().Text;
+        result.IsError.Should().NotBe(true, text);
+        var steps = JsonDocument.Parse(text).RootElement.GetProperty("steps");
+        steps.GetArrayLength().Should().Be(2);
+        steps[0].GetProperty("status").GetString().Should().Be("ok");
+        steps[0].GetProperty("warnings").EnumerateArray().Select(w => w.GetString()).Should().Equal(SentToDialog("text"));
+        steps[1].GetProperty("status").GetString().Should().Be("ok");
+        var last = steps[1].GetProperty("result");
+        last.GetProperty("keysSent").GetInt32().Should().Be(2);
+        last.GetProperty("receivingWindow").GetProperty("handle").GetInt64().Should().Be(FindBox);
+        last.GetProperty("warnings").EnumerateArray().Select(w => w.GetString()).Should()
+            .Contain($"{KeyWarnings.SentToDialogInFront}: {SentToDialog("keys")}");
+        _foreground.Verify(f => f.EnsureForeground(It.IsAny<nint>(), It.IsAny<int>()), Times.Never);
+        _inFront.Should().Be(FindBox);
     }
 }

@@ -7,7 +7,8 @@ namespace Helmsman.Services;
 /// <summary>
 /// The input guard (see <see cref="IInputTargetGuard"/> for the rules and their order). It only reads
 /// window, process and desktop state, except for bringing an explicit keyboard target to the front through
-/// <see cref="IForegroundService.EnsureForeground"/>.
+/// <see cref="IForegroundService.EnsureForeground"/>, which it leaves out when a dialog of the target's application is in
+/// front (<see cref="WindowOwnerChain.IsApplicationDialogOf"/>).
 /// </summary>
 public sealed class InputTargetGuard : IInputTargetGuard
 {
@@ -112,29 +113,42 @@ public sealed class InputTargetGuard : IInputTargetGuard
                 return refused;
             }
 
-            // 4. The receiving window: bring the target to the front, then it must be in front
-            var outcome = _foreground.EnsureForeground(handle);
-            if (!outcome.IsForeground)
+            // 4. The receiving window. A dialog of the target's application that the target does not own (Word's Find and
+            // Replace over a document) keeps the front and gets the keys: bringing the target to the front would push the
+            // dialog the caller opened behind it and send the keys into the target, with a result that says ok. Only over
+            // an unowned target that is on screen: any other target is brought to the front, or refused, as always
+            var foreground = _windows.GetForegroundWindow();
+            var dialogInFront = target.ConfirmedHost == null && target.FocusRecheck == null &&
+                                WindowOwnerChain.IsApplicationDialogOf(_windows, foreground, targetRoot);
+            var inMenuMode = false;
+            if (!dialogInFront)
             {
-                if (outcome.ErrorCode == WindowErrorCode.InvalidHandle)
+                // Bring the target to the front, then it must be in front
+                var outcome = _foreground.EnsureForeground(handle);
+                if (!outcome.IsForeground)
                 {
-                    return InvalidHandle(target, handle);
+                    if (outcome.ErrorCode == WindowErrorCode.InvalidHandle)
+                    {
+                        return InvalidHandle(target, handle);
+                    }
+
+                    var front = outcome.ForegroundHandle == nint.Zero ? null : Describe(outcome.ForegroundHandle);
+                    return InputGuardResult.Refuse(InputErrorCode.TargetNotForeground,
+                        $"Window {handle} could not be brought to the foreground ({outcome.ErrorCode}), so nothing was {action}; " +
+                        $"{Name(front)} is in front. {outcome.Error} Call focus_window for details, or ask the user to bring the window to the front.",
+                        target, front);
                 }
 
-                var front = outcome.ForegroundHandle == nint.Zero ? null : Describe(outcome.ForegroundHandle);
-                return InputGuardResult.Refuse(InputErrorCode.TargetNotForeground,
-                    $"Window {handle} could not be brought to the foreground ({outcome.ErrorCode}), so nothing was {action}; " +
-                    $"{Name(front)} is in front. {outcome.Error} Call focus_window for details, or ask the user to bring the window to the front.",
-                    target, front);
-            }
+                foreground = _windows.GetForegroundWindow();
+                if (foreground == nint.Zero || !_foreground.IsInFront(handle))
+                {
+                    var front = foreground == nint.Zero ? null : Describe(foreground);
+                    return InputGuardResult.Refuse(InputErrorCode.TargetNotForeground,
+                        $"Window {handle} came to the foreground but lost it again; {Name(front)} is in front now. Nothing was {action}. Try again.",
+                        target, front);
+                }
 
-            var foreground = _windows.GetForegroundWindow();
-            if (foreground == nint.Zero || !_foreground.IsInFront(handle))
-            {
-                var front = foreground == nint.Zero ? null : Describe(foreground);
-                return InputGuardResult.Refuse(InputErrorCode.TargetNotForeground,
-                    $"Window {handle} came to the foreground but lost it again; {Name(front)} is in front now. Nothing was {action}. Try again.",
-                    target, front);
+                inMenuMode = outcome.InMenuMode;
             }
 
             var receiving = Read(foreground);
@@ -152,8 +166,21 @@ public sealed class InputTargetGuard : IInputTargetGuard
                 }
             }
 
+            // The caller named the target, not the dialog of its application in front: a chord that closes or quits has no
+            // verified window there. After the dialog's own refusals, so that the advice to pass its handle can be followed
+            if (dialogInFront && kind == KeyboardInputKind.Keys && keys != null && _options.FindDestructiveChord(keys) is { } dialogChord)
+            {
+                return InputGuardResult.Refuse(InputErrorCode.DestructiveChordNeedsTarget,
+                    $"The keys contain {dialogChord.Spec}, a chord that can close, quit or lock the window it reaches. " +
+                    $"{Name(receiving.Summary)}, a dialog of the same application, is in front of window {handle}, so the keys " +
+                    "would go to that dialog, which windowHandle does not name. Nothing was sent. Pass the dialog's handle as " +
+                    $"windowHandle if the chord is for it, or bring window {handle} to the front with focus_window first. " +
+                    "To close a window, use close_window with its handle.",
+                    target, receiving.Summary);
+            }
+
             // 5. Letters typed into an active menu select its items; to the agent's host, any key could (a menu's Paste)
-            if ((kind == KeyboardInputKind.Text || target.ConfirmedHost != null) && (outcome.InMenuMode || IsInMenuMode(foreground)))
+            if ((kind == KeyboardInputKind.Text || target.ConfirmedHost != null) && (inMenuMode || IsInMenuMode(foreground)))
             {
                 return MenuRefusal(target, receiving);
             }
@@ -164,7 +191,20 @@ public sealed class InputTargetGuard : IInputTargetGuard
                 return focusMoved;
             }
 
-            return InputGuardResult.Allow(target, foreground, receiving.Summary, anchor: handle);
+            if (!dialogInFront)
+            {
+                return InputGuardResult.Allow(target, foreground, receiving.Summary, anchor: handle);
+            }
+
+            // Later batches stay with the dialog, so that all the keys of the call go to the window the result names: when it
+            // closes and the target comes to the front, the call stops (TargetLostFocus)
+            var what = kind == KeyboardInputKind.Text ? "text" : "keys";
+            return InputGuardResult.Allow(target, foreground, receiving.Summary, anchor: foreground) with
+            {
+                Warning = $"{Name(receiving.Summary)}, a dialog of the same application, was in front of window {handle}, so the " +
+                          $"{what} went to that dialog and window {handle} was not brought to the front. To send {what} to " +
+                          $"window {handle} itself, bring it to the front with focus_window first."
+            };
         }
 
         // No target: the keys go to the foreground window, whichever it is
@@ -195,6 +235,13 @@ public sealed class InputTargetGuard : IInputTargetGuard
     {
         ArgumentNullException.ThrowIfNull(approved);
 
+        // What the first check said about where the keys went stays true for the whole call, also when it stops here
+        var result = Recheck(approved);
+        return approved.Warning == null || ReferenceEquals(result, approved) ? result : result with { Warning = approved.Warning };
+    }
+
+    private InputGuardResult Recheck(InputGuardResult approved)
+    {
         // Before the same-window shortcut: focus can move to another control without another window coming to the front
         if (FocusRefusal(approved.Target, approved.ReceivingWindow) is { } focusMoved)
         {
