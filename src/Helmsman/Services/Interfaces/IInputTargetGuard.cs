@@ -29,7 +29,15 @@ public enum KeyboardInputKind
 /// the front; mouse: the top-level window at the point; no window there is TargetOccluded). With a target it
 /// must belong to the target first (TargetNotForeground, TargetOccluded). Then the same probes, policy and
 /// host checks as for a target; allowHostTarget, with the user's yes, lifts the host check only for the target's top-level window
-/// and the windows it owns. Keys never go to a modal dialog of the target (BlockedByModal).</item>
+/// and the windows it owns. Keys never go to a modal dialog of the target (BlockedByModal).
+/// Keys only: when a dialog of the target's application that the target does not own is the foreground window
+/// (<c>WindowOwnerChain.IsApplicationDialogOf</c>: Word's Find and Replace over a document), the target is not brought to the
+/// front: the keys go to that dialog, which passes the same checks, and the result says so (<see cref="InputGuardResult.Warning"/>).
+/// A destructive chord is refused there (DestructiveChordNeedsTarget), after the dialog's own refusals: the caller named
+/// the target, not the dialog. The later batches of the call stay with the dialog and the windows it owns, not with the
+/// target. Only when nothing owns the target's top-level window and both windows are on screen (visible, not minimized,
+/// not cloaked), and not for the agent's host as target or for keys meant for one element
+/// (<see cref="InputTarget.FocusRecheck"/>): any other target is brought to the front, or refused, as before.</item>
 /// <item>type_text only: TargetInMenuMode when a menu is active in the receiving window.</item>
 /// <item>Mouse only: MouseInUse when another window has captured the mouse (on the foreground thread, or on the
 /// thread of the window at the point), so the input would go there; a capture by the window at the point, or by a
@@ -48,7 +56,8 @@ public interface IInputTargetGuard
 {
     /// <summary>
     /// Checks keyboard input before its first batch. With a target window, brings it to the front first
-    /// (EnsureForeground); this is the only check that changes anything.
+    /// (EnsureForeground), unless a dialog of its application is in front (rule 4); this is the only check that changes
+    /// anything.
     /// </summary>
     /// <param name="target">The target window, or none.</param>
     /// <param name="kind">Text (type_text) or keys (send_keys).</param>
@@ -163,10 +172,17 @@ public sealed record InputGuardResult
     public WindowSummary? BlockingWindow { get; init; }
 
     /// <summary>
-    /// The window later batches must stay with: the target's top-level window, or without a target the
-    /// window the first batch went to.
+    /// The window later batches must stay with: the target's top-level window, or the window the first batch went
+    /// to when there is no target or when that window is a dialog of the target's application (<see cref="Warning"/>).
     /// </summary>
     public nint Anchor { get; init; }
+
+    /// <summary>
+    /// With a keyboard target that was not brought to the front: one sentence for the result that says the keys go to a
+    /// dialog of the target's application that was in front of it (<c>WindowOwnerChain.IsApplicationDialogOf</c>), and how to
+    /// reach the target itself. Kept by the re-checks of the same call. Null otherwise.
+    /// </summary>
+    public string? Warning { get; init; }
 
     /// <summary>The input may be sent to <paramref name="receiving"/>.</summary>
     public static InputGuardResult Allow(InputTarget target, nint receiving, WindowSummary? receivingWindow, nint anchor) =>

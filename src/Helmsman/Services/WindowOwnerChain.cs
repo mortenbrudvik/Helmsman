@@ -89,4 +89,63 @@ public static class WindowOwnerChain
         var chain = SelfAndOwners(windows, window);
         return chain.Count == 0 ? nint.Zero : chain[^1];
     }
+
+    /// <summary>
+    /// True when <paramref name="window"/> is a dialog of <paramref name="target"/>'s application that
+    /// <paramref name="target"/> does not own: a top-level window of the target's process and UI thread that has an owner,
+    /// whose chain stays in that process and ends (<see cref="TopOwner"/>) at a window that is not visible. An application
+    /// with several windows can give its dialogs one hidden owner, so that they stay over whichever of its windows is in
+    /// use: Word's Find and Replace is owned by a hidden window of Word, not by the document it searches. False when the
+    /// chain reaches <paramref name="target"/> (<see cref="IsOwnedBy"/> says that) and when it ends at a visible window:
+    /// the dialog then belongs to that window, such as another document's.
+    /// </summary>
+    /// <remarks>
+    /// <paramref name="target"/> must be a top-level window that nothing owns, and both windows must be on screen: visible,
+    /// not minimized and not cloaked. A target that has an owner (a secondary window under the hidden owner its siblings
+    /// share) is a window among equals, not the application window such a dialog works for. False too when the owner walk
+    /// did not reach the top of the chain (cut at <see cref="MaxOwners"/>, or the owners form a loop): nothing is known
+    /// about the owners it left out.
+    /// </remarks>
+    public static bool IsApplicationDialogOf(INativeWindowWrapper windows, nint window, nint target)
+    {
+        ArgumentNullException.ThrowIfNull(windows);
+
+        if (window == nint.Zero || target == nint.Zero || window == target ||
+            windows.GetWindow(window, NativeEnums.GW_OWNER) == nint.Zero ||
+            windows.GetWindow(target, NativeEnums.GW_OWNER) != nint.Zero)
+        {
+            return false;
+        }
+
+        var root = windows.GetAncestor(window, WindowAncestor.Root);
+        if (root != nint.Zero && root != window)
+        {
+            return false;
+        }
+
+        var process = windows.GetWindowThreadProcessId(target);
+        var thread = windows.GetWindowThreadId(target);
+        if (process == 0 || thread == 0 || windows.GetWindowThreadId(window) != thread || !OnScreen(target) || !OnScreen(window))
+        {
+            return false;
+        }
+
+        // The dialog's owners must end at a window nothing owns, and the walk must have read them all: cut at the limit
+        // or closed in a loop, the chain has no known top
+        var chain = SelfAndOwners(windows, window);
+        var top = window;
+        for (var steps = 0; steps < chain.Count && Owner(top) != nint.Zero; steps++)
+        {
+            top = Owner(top);
+        }
+
+        return Owner(top) == nint.Zero &&
+               chain.All(w => Owner(w) == nint.Zero || chain.Contains(Owner(w))) &&
+               !chain.Contains(target) &&
+               chain.All(w => windows.GetWindowThreadProcessId(w) == process) &&
+               chain.Where(w => Owner(w) == nint.Zero).All(w => !windows.IsWindowVisible(w));
+
+        nint Owner(nint handle) => windows.GetWindow(handle, NativeEnums.GW_OWNER);
+        bool OnScreen(nint handle) => windows.IsWindowVisible(handle) && !windows.IsIconic(handle) && !windows.IsCloaked(handle);
+    }
 }

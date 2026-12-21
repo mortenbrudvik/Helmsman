@@ -753,7 +753,7 @@ public partial class InputSimulationService : IInputSimulationService
                 if (sent.PausedByUser)
                 {
                     return Finish(new TypeTextResult(false, length, charactersTyped,
-                        PausedMessage(TypedSoFar(length, charactersTyped, approved)), InputErrorCode.PausedByUser), approved);
+                        PausedMessage(TypedSoFar(length, charactersTyped, approved)), InputErrorCode.PausedByUser), approved, sent.Inserted > 0);
                 }
 
                 if (!sent.Complete)
@@ -762,7 +762,7 @@ public partial class InputSimulationService : IInputSimulationService
                     // of whatever went down alone
                     charactersTyped += CharactersWithin(batch, sent.Inserted);
                     return Finish(new TypeTextResult(false, length, charactersTyped,
-                        $"SendInput failed at character {charactersTyped}", InputErrorCode.SendInputFailed), approved);
+                        $"SendInput failed at character {charactersTyped}", InputErrorCode.SendInputFailed), approved, sent.Inserted > 0);
                 }
 
                 charactersTyped += batch.Length;
@@ -1249,7 +1249,7 @@ public partial class InputSimulationService : IInputSimulationService
                     if (sent.PausedByUser)
                     {
                         return held.Apply(Finish(report.ApplyTo(new SendKeysResult(false, keys, PausedMessage(KeysSentSoFar(keysSent, total, approved)),
-                            InputErrorCode.PausedByUser) { KeysSent = keysSent }, eventsSent), approved));
+                            InputErrorCode.PausedByUser) { KeysSent = keysSent }, eventsSent), approved, eventsSent + sent.Inserted > 0));
                     }
 
                     if (!sent.Complete)
@@ -1258,7 +1258,8 @@ public partial class InputSimulationService : IInputSimulationService
                         return held.Apply(Finish(report.ApplyTo(new SendKeysResult(false, keys,
                             $"SendInput inserted only {sent.Inserted} of {sent.Requested} events, so {keysSent} of {total} keys were sent " +
                             "completely; the keys it had pressed were released again. Check the window before sending the rest.",
-                            InputErrorCode.SendInputFailed) { KeysSent = keysSent }, eventsSent + sent.Inserted), approved));
+                            InputErrorCode.SendInputFailed) { KeysSent = keysSent }, eventsSent + sent.Inserted), approved,
+                            eventsSent + sent.Inserted > 0));
                     }
 
                     eventsSent += batch.Count;
@@ -1978,19 +1979,57 @@ public partial class InputSimulationService : IInputSimulationService
         };
     }
 
-    private TypeTextResult Finish(TypeTextResult result, InputGuardResult guard) => result with
+    /// <summary>
+    /// Adds where the text went and what is in front now, and the guard's warning when any of it went to a dialog in front of
+    /// the target (<see cref="SentToDialog"/>).
+    /// </summary>
+    /// <param name="result">The call's result.</param>
+    /// <param name="guard">The guard's last answer.</param>
+    /// <param name="inserted">True when SendInput inserted events the result does not count: part of a character.</param>
+    private TypeTextResult Finish(TypeTextResult result, InputGuardResult guard, bool inserted = false)
     {
-        ReceivingWindow = guard.ReceivingWindow,
-        BlockingWindow = guard.BlockingWindow,
-        ForegroundAfter = _guard.DescribeForeground()
-    };
+        var dialog = SentToDialog(guard, inserted || result.Success || result.CharactersTyped > 0);
+        return result with
+        {
+            ReceivingWindow = guard.ReceivingWindow,
+            BlockingWindow = guard.BlockingWindow,
+            ForegroundAfter = _guard.DescribeForeground(),
+            SentToDialogInFront = dialog != null,
+            Warning = dialog != null && result.Warning?.Contains(dialog, StringComparison.Ordinal) != true
+                ? TakeoverMessages.Combine(dialog, result.Warning)
+                : result.Warning
+        };
+    }
 
-    private SendKeysResult Finish(SendKeysResult result, InputGuardResult guard) => result with
+    /// <summary>
+    /// Adds where the keys went and what is in front now, and the guard's warning when any of them went to a dialog in front
+    /// of the target (<see cref="SentToDialog"/>).
+    /// </summary>
+    /// <param name="result">The call's result.</param>
+    /// <param name="guard">The guard's last answer.</param>
+    /// <param name="inserted">True when SendInput inserted events the result does not count: part of a key press.</param>
+    private SendKeysResult Finish(SendKeysResult result, InputGuardResult guard, bool inserted = false)
     {
-        ReceivingWindow = guard.ReceivingWindow,
-        BlockingWindow = guard.BlockingWindow,
-        ForegroundAfter = _guard.DescribeForeground()
-    };
+        var warning = SentToDialog(guard, inserted || result.Success || result.KeysSent > 0) is { } dialog
+            ? KeyWarnings.Format(KeyWarnings.SentToDialogInFront, dialog)
+            : null;
+        return result with
+        {
+            ReceivingWindow = guard.ReceivingWindow,
+            BlockingWindow = guard.BlockingWindow,
+            ForegroundAfter = _guard.DescribeForeground(),
+            SentToDialogInFront = warning != null,
+            Warnings = warning != null && result.Warnings?.Contains(warning) != true ? [warning, .. result.Warnings ?? []] : result.Warnings
+        };
+    }
+
+    /// <summary>
+    /// The guard's sentence about keys that went to a dialog in front of the target, not to the target
+    /// (<see cref="InputGuardResult.Warning"/>), when the call sent any, were it one event; null otherwise. It comes before
+    /// the warnings about what the keys did there; what type_text adds afterwards (auto typed instead of pasting, the
+    /// clipboard, a takeover) can stand in front of it.
+    /// </summary>
+    private static string? SentToDialog(InputGuardResult guard, bool sent) => sent ? guard.Warning : null;
 
     /// <summary>
     /// How many characters <paramref name="text"/> has, as type_text counts them: code points, so an emoji (a surrogate

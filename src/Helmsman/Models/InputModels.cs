@@ -238,13 +238,20 @@ public record TypeTextResult(
     public bool? ClipboardRestored { get; init; }
 
     /// <summary>
-    /// Something to know about a call that went through: auto typed instead of pasting (and why), or the clipboard was
-    /// not put back after a paste.
+    /// Something to know about a call that went through: auto typed instead of pasting (and why), the clipboard was
+    /// not put back after a paste, or the text went to a dialog of the same application that was in front of the target
+    /// (<see cref="ReceivingWindow"/> names it), also when the call stopped part way.
     /// </summary>
     public string? Warning { get; init; }
 
     /// <summary>
-    /// The window the keys went to (the foreground window, which can be a dialog of the target), or would
+    /// True when any of the input went to a dialog of the target's application that was in front of the target
+    /// (<see cref="Warning"/> says so): observe then reads that dialog, not the target. Never serialized.
+    /// </summary>
+    internal bool SentToDialogInFront { get; init; }
+
+    /// <summary>
+    /// The window the keys went to (the foreground window, which can be a dialog of the target or of its application), or would
     /// have gone to when the call was refused. Null when nothing was checked (empty text).
     /// </summary>
     public WindowSummary? ReceivingWindow { get; init; }
@@ -305,10 +312,13 @@ public record SendKeysResult(
 
     /// <summary>
     /// What to know about the keys that went out, each starting with its code (<see cref="KeyWarnings"/>): SentAsCharacter,
-    /// KeyboardLayoutUnknown, SystemHotkey, DeadKeyPressed. On success, and for what went out before a call stopped part way
+    /// KeyboardLayoutUnknown, SystemHotkey, DeadKeyPressed, SentToDialogInFront. On success, and for what went out before a call stopped part way
     /// (see <see cref="SentAsCharacters"/>). Null when there is nothing to say.
     /// </summary>
     public IReadOnlyList<string>? Warnings { get; init; }
+
+    /// <inheritdoc cref="TypeTextResult.SentToDialogInFront"/>
+    internal bool SentToDialogInFront { get; init; }
 
     /// <inheritdoc cref="TypeTextResult.ReceivingWindow"/>
     public WindowSummary? ReceivingWindow { get; init; }

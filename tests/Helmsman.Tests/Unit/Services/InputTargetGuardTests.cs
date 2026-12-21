@@ -153,12 +153,14 @@ public class InputTargetGuardTests
         _windowService.Setup(s => s.GetWindowInfo(handle)).Returns(
             TestDataFactory.CreateWindowInfo((int)handle, title, processName, processId));
         _threads.Setup(t => t.GetWindowThreadId(handle)).Returns((uint)processId + 1);
+        _windows.Setup(w => w.GetWindowThreadId(handle)).Returns((uint)processId + 1);
     }
 
     private void Style(nint handle, long style, long exStyle = 0)
     {
         _windows.Setup(w => w.GetWindowLongPtr(handle, GwlStyle)).Returns(new nint(style));
         _windows.Setup(w => w.GetWindowLongPtr(handle, GwlExStyle)).Returns(new nint(exStyle));
+        _windows.Setup(w => w.IsWindowVisible(handle)).Returns((style & WsVisible) != 0);
     }
 
     /// <summary>Puts <paramref name="hit"/> at (500, 300); <paramref name="root"/> is its top-level window.</summary>
@@ -1057,6 +1059,510 @@ public class InputTargetGuardTests
         });
 
         CreateSut().CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null).ErrorCode.Should().Be(InputErrorCode.TargetInMenuMode);
+    }
+
+    #endregion
+
+    #region Keyboard with a dialog of the target's application in front (M7.11)
+
+    private static readonly nint HiddenOwner = 0x280;    // a hidden window of Notepad's process that owns its dialogs
+    private static readonly nint FindBox = 0x290;        // modeless, owned by HiddenOwner, not by the Notepad window
+
+    /// <summary>
+    /// Word's Find and Replace over a document: a modeless dialog of the target's process and UI thread that a hidden
+    /// window of that process owns, not the target (or <paramref name="owner"/>, when given). It is in front.
+    /// </summary>
+    private void ApplicationDialogInFront(nint? owner = null)
+    {
+        Window(HiddenOwner, NotepadPid, "notepad", "", style: WsPopup);
+        Window(FindBox, NotepadPid, "notepad", "Find and Replace", owner: owner ?? HiddenOwner);
+        _inFront = FindBox;
+    }
+
+    [Theory]
+    [InlineData(KeyboardInputKind.Text, null, "text")]
+    [InlineData(KeyboardInputKind.Keys, "%f{ESC}", "keys")]
+    public void Keyboard_Target_DialogOfItsApplicationInFront_GetsTheKeys_AndTheTargetStaysBehind(
+        KeyboardInputKind kind, string? keys, string what)
+    {
+        // Arrange
+        ApplicationDialogInFront();
+
+        // Act
+        var result = CreateSut().CheckKeyboard(To(Notepad), kind, keys == null ? null : SendKeysParser.Parse(keys));
+
+        // Assert - the result names the dialog, and says in words that it got the keys and not the window the call named
+        result.Allowed.Should().BeTrue(result.Error);
+        result.Receiving.Should().Be(FindBox);
+        result.ReceivingWindow!.Handle.Should().Be(FindBox);
+        result.Anchor.Should().Be(FindBox, "the later keys of the call stay with the window the result names");
+        result.Warning.Should().Be(
+            $"'Find and Replace' (notepad, handle {FindBox}), a dialog of the same application, was in front of window {Notepad}, " +
+            $"so the {what} went to that dialog and window {Notepad} was not brought to the front. To send {what} to window " +
+            $"{Notepad} itself, bring it to the front with focus_window first.");
+        VerifyNoActivation();
+    }
+
+    [Fact]
+    public void Keyboard_Target_DialogOfAnotherVisibleWindowOfItsApplicationInFront_TargetIsBroughtToTheFront()
+    {
+        // Arrange - the dialog belongs to the second Notepad window, as a dialog of another document does
+        ApplicationDialogInFront(owner: SecondNotepad);
+
+        // Act
+        var result = CreateSut().CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null);
+
+        // Assert - as before the rule
+        result.Allowed.Should().BeTrue(result.Error);
+        result.Receiving.Should().Be(Notepad);
+        result.Warning.Should().BeNull();
+        _foreground.Verify(f => f.EnsureForeground(Notepad, It.IsAny<int>()), Times.Once);
+    }
+
+    [Fact]
+    public void Keyboard_Target_DialogOfItsProcessOnAnotherThreadInFront_TargetIsBroughtToTheFront()
+    {
+        // Arrange - same process and a hidden owner, but another UI thread: not the target's application window
+        ApplicationDialogInFront();
+        _windows.Setup(w => w.GetWindowThreadId(FindBox)).Returns((uint)NotepadPid + 77);
+
+        // Act
+        var result = CreateSut().CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null);
+
+        // Assert
+        result.Allowed.Should().BeTrue(result.Error);
+        result.Receiving.Should().Be(Notepad);
+        result.Warning.Should().BeNull();
+        _foreground.Verify(f => f.EnsureForeground(Notepad, It.IsAny<int>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Keyboard_Target_WindowOfAnotherProcessInFront_TargetIsBroughtToTheFront(bool ownedByAHiddenWindow)
+    {
+        // Arrange - another application is in front: its main window, or a dialog of it that a hidden window of it owns
+        var hidden = new nint(0x740);
+        var dialog = new nint(0x750);
+        Window(hidden, CalculatorPid, "CalculatorApp", "", style: WsPopup);
+        Window(dialog, CalculatorPid, "CalculatorApp", "History", owner: hidden);
+        _inFront = ownedByAHiddenWindow ? dialog : Calculator;
+
+        // Act
+        var result = CreateSut().CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null);
+
+        // Assert
+        result.Allowed.Should().BeTrue(result.Error);
+        result.Receiving.Should().Be(Notepad);
+        result.Warning.Should().BeNull();
+        _foreground.Verify(f => f.EnsureForeground(Notepad, It.IsAny<int>()), Times.Once);
+    }
+
+    [Fact]
+    public void Keyboard_Target_DialogWhoseHiddenOwnerIsOfAnotherProcess_TargetIsBroughtToTheFront()
+    {
+        // Arrange - the owner chain leaves the target's process
+        ApplicationDialogInFront();
+        _windows.Setup(w => w.GetWindowThreadProcessId(HiddenOwner)).Returns((uint)CalculatorPid);
+
+        // Act
+        var result = CreateSut().CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null);
+
+        // Assert
+        result.Receiving.Should().Be(Notepad);
+        result.Warning.Should().BeNull();
+        _foreground.Verify(f => f.EnsureForeground(Notepad, It.IsAny<int>()), Times.Once);
+    }
+
+    [Fact]
+    public void Keyboard_Target_ItsOwnedDialogInFront_GoesThroughTheTargetAsBefore_WithoutAWarning()
+    {
+        // Arrange - a dialog the target owns is in front: EnsureForeground sees that and leaves it there
+        _inFront = NotepadDialog;
+        _foreground.Setup(f => f.EnsureForeground(Notepad, It.IsAny<int>())).Returns(
+            new FocusOutcome { Target = Notepad, IsForeground = true, Method = FocusMethod.Already, ForegroundHandle = NotepadDialog });
+
+        // Act
+        var result = CreateSut().CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null);
+
+        // Assert
+        result.Allowed.Should().BeTrue(result.Error);
+        result.Receiving.Should().Be(NotepadDialog);
+        result.Anchor.Should().Be(Notepad);
+        result.Warning.Should().BeNull();
+        _foreground.Verify(f => f.EnsureForeground(Notepad, It.IsAny<int>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("%{F4}")]
+    [InlineData("^w")]
+    [InlineData("^q")]
+    [InlineData("^{F4}")]
+    public void Keyboard_Target_DialogOfItsApplicationInFront_DestructiveChord_IsRefused_AndNothingComesToTheFront(string keys)
+    {
+        // Arrange - the caller verified the Notepad window, but the chord would close the dialog in front of it
+        ApplicationDialogInFront();
+
+        // Act
+        var result = CreateSut().CheckKeyboard(To(Notepad), KeyboardInputKind.Keys, SendKeysParser.Parse(keys));
+
+        // Assert
+        result.ErrorCode.Should().Be(InputErrorCode.DestructiveChordNeedsTarget);
+        result.ReceivingWindow!.Handle.Should().Be(FindBox, "the result says where the keys would have gone");
+        result.Error.Should().Contain("'Find and Replace'").And.Contain("Nothing was sent").And.Contain("focus_window").And.Contain("close_window");
+        result.Warning.Should().BeNull();
+        VerifyNoActivation();
+    }
+
+    [Fact]
+    public void Keyboard_Target_DialogOfItsApplicationInFront_TextIntoItsActiveMenu_IsTargetInMenuMode()
+    {
+        // Arrange
+        ApplicationDialogInFront();
+        InMenuMode(FindBox);
+        var sut = CreateSut();
+
+        // Act & Assert - the menu rule reads the window that gets the keys
+        sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null).ErrorCode.Should().Be(InputErrorCode.TargetInMenuMode);
+        sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Keys, SendKeysParser.Parse("{ESC}")).Allowed.Should().BeTrue();
+        VerifyNoActivation();
+    }
+
+    [Fact]
+    public void Keyboard_Target_ModalDialogOfTheApplicationDialogInFront_IsBlockedByModal()
+    {
+        // Arrange - "Replace all?" over Find and Replace: an Enter would answer it
+        ApplicationDialogInFront();
+        var modal = new nint(0x2A0);
+        Window(modal, NotepadPid, "notepad", "Replace all?", owner: FindBox);
+        Style(FindBox, WsOverlappedWindow | WsVisible | WsDisabled);
+        _inFront = modal;
+
+        // Act
+        var result = CreateSut().CheckKeyboard(To(Notepad), KeyboardInputKind.Keys, SendKeysParser.Parse("{ENTER}"));
+
+        // Assert
+        result.ErrorCode.Should().Be(InputErrorCode.BlockedByModal);
+        result.BlockingWindow!.Handle.Should().Be(modal);
+        VerifyNoActivation();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Keyboard_Target_DialogOfItsApplicationInFront_ThatIsAHostWindow_IsTargetIsAgentHost(bool allowHostTarget)
+    {
+        // Arrange - allowHostTarget covers the window the call named and the windows it owns: this dialog is neither
+        ApplicationDialogInFront();
+        _hostGuard.Setup(g => g.IsHostWindow(FindBox)).Returns(true);
+
+        // Act
+        var result = CreateSut().CheckKeyboard(To(Notepad, allowHostTarget), KeyboardInputKind.Text, null);
+
+        // Assert
+        result.ErrorCode.Should().Be(InputErrorCode.TargetIsAgentHost);
+        result.ReceivingWindow!.Handle.Should().Be(FindBox);
+        VerifyNoActivation();
+    }
+
+    [Theory]
+    [InlineData("{ENTER}")]
+    [InlineData("%{F4}")] // not DestructiveChordNeedsTarget, whose advice is to pass this window's handle
+    public void Keyboard_ToFileExplorer_WhoseSecurityPromptWithAHiddenOwnerIsInFront_IsTargetDeniedByPolicy(string keys)
+    {
+        // Arrange - the prompt the policy refuses by its structure, owned by a hidden window of explorer.exe
+        Shell();
+        var hidden = new nint(0x950);
+        Window(hidden, ExplorerPid, "explorer", "", style: WsPopup);
+        Window(ExplorerPrompt, ExplorerPid, "explorer", "Open File - Security Warning", owner: hidden);
+        SecurityPromptWindows.Add(_windows, ExplorerPrompt);
+        _inFront = ExplorerPrompt;
+
+        // Act
+        var result = CreateSut().CheckKeyboard(To(ExplorerFolder), KeyboardInputKind.Keys, SendKeysParser.Parse(keys));
+
+        // Assert - the policy is asked about the window that would get the keys
+        result.ErrorCode.Should().Be(InputErrorCode.TargetDeniedByPolicy);
+        result.ReceivingWindow!.Handle.Should().Be(ExplorerPrompt);
+        VerifyNoActivation();
+    }
+
+    [Fact]
+    public void Keyboard_Target_DialogOfItsApplicationInFront_TheTargetsOwnRefusalsComeFirst()
+    {
+        // Arrange
+        ApplicationDialogInFront();
+        var sut = CreateSut();
+
+        // Act & Assert - a disabled target (a modal dialog is open somewhere in the application)
+        Style(Notepad, WsOverlappedWindow | WsVisible | WsDisabled);
+        sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null).ErrorCode.Should().Be(InputErrorCode.BlockedByModal);
+        Style(Notepad, WsOverlappedWindow | WsVisible);
+
+        // An elevated process: the dialog is a window of it too
+        _security.Setup(s => s.GetIntegrity(NotepadPid)).Returns(High);
+        sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null).ErrorCode.Should().Be(InputErrorCode.TargetElevated);
+        _security.Setup(s => s.GetIntegrity(NotepadPid)).Returns(Medium);
+
+        // A locked session
+        _security.Setup(s => s.IsSessionLocked()).Returns(true);
+        _security.Setup(s => s.IsInputDesktopAvailable()).Returns(false);
+        sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null).ErrorCode.Should().Be(InputErrorCode.SessionLocked);
+        VerifyNoActivation();
+    }
+
+    [Fact]
+    public void Keyboard_Target_DialogOfItsApplicationInFront_DestructiveChord_TheDialogsOwnRefusalsComeFirst()
+    {
+        // Arrange - the chord's refusal advises passing the dialog's handle: not for a dialog that handle is refused for
+        ApplicationDialogInFront();
+        var sut = CreateSut();
+
+        // Act & Assert - the dialog is a host window
+        _hostGuard.Setup(g => g.IsHostWindow(FindBox)).Returns(true);
+        sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Keys, SendKeysParser.Parse("^w")).ErrorCode.Should().Be(InputErrorCode.TargetIsAgentHost);
+        _hostGuard.Setup(g => g.IsHostWindow(FindBox)).Returns(false);
+
+        // A modal dialog is over it
+        var modal = new nint(0x2A0);
+        Window(modal, NotepadPid, "notepad", "Replace all?", owner: FindBox);
+        Style(FindBox, WsOverlappedWindow | WsVisible | WsDisabled);
+        _inFront = modal;
+        var blocked = sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Keys, SendKeysParser.Parse("%{F4}"));
+        blocked.ErrorCode.Should().Be(InputErrorCode.BlockedByModal);
+        blocked.BlockingWindow!.Handle.Should().Be(modal);
+        VerifyNoActivation();
+    }
+
+    /// <summary>Makes <paramref name="handle"/> a window that is not on screen: hidden, minimized or cloaked.</summary>
+    private void NotOnScreen(nint handle, string state)
+    {
+        switch (state)
+        {
+            case "hidden":
+                _windows.Setup(w => w.IsWindowVisible(handle)).Returns(false);
+                break;
+            case "minimized":
+                _windows.Setup(w => w.IsIconic(handle)).Returns(true);
+                break;
+            default:
+                _windows.Setup(w => w.IsCloaked(handle)).Returns(true);
+                break;
+        }
+    }
+
+    [Fact]
+    public void Keyboard_TargetOwnedByAHiddenWindow_ItsSiblingInFront_TargetIsBroughtToTheFront()
+    {
+        // Arrange - an application whose secondary windows share one hidden owner: the call names one, another is in front
+        ApplicationDialogInFront();
+        var sibling = new nint(0x2B0);
+        Window(sibling, NotepadPid, "notepad", "Tool window", owner: HiddenOwner);
+
+        // Act
+        var result = CreateSut().CheckKeyboard(To(sibling), KeyboardInputKind.Text, null);
+
+        // Assert - the caller named a window and gets it, not the window among its equals that was in front
+        result.Allowed.Should().BeTrue(result.Error);
+        result.Receiving.Should().Be(sibling);
+        result.Anchor.Should().Be(sibling);
+        result.Warning.Should().BeNull();
+        _foreground.Verify(f => f.EnsureForeground(sibling, It.IsAny<int>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("hidden", WindowErrorCode.WindowHidden)]
+    [InlineData("cloaked", WindowErrorCode.Cloaked)]
+    public void Keyboard_TargetHiddenOrCloaked_DialogOfItsApplicationInFront_IsRefusedAsWithoutTheDialog(string state, WindowErrorCode code)
+    {
+        // Arrange - the foreground service refuses to activate a window the user cannot see: that still decides
+        ApplicationDialogInFront();
+        NotOnScreen(Notepad, state);
+        _foreground.Setup(f => f.EnsureForeground(Notepad, It.IsAny<int>())).Returns(new FocusOutcome
+        {
+            Target = Notepad,
+            IsForeground = false,
+            ForegroundHandle = FindBox,
+            ErrorCode = code,
+            Error = "The window cannot be seen, so it was not activated."
+        });
+
+        // Act
+        var result = CreateSut().CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null);
+
+        // Assert - no success typed into the dialog
+        result.ErrorCode.Should().Be(InputErrorCode.TargetNotForeground);
+        result.Error.Should().Contain(code.ToString());
+        result.Warning.Should().BeNull();
+        _foreground.Verify(f => f.EnsureForeground(Notepad, It.IsAny<int>()), Times.Once);
+    }
+
+    [Fact]
+    public void Keyboard_TargetMinimized_DialogOfItsApplicationInFront_TargetIsBroughtToTheFront()
+    {
+        // Arrange - a minimized window is not the window the dialog in front works for
+        ApplicationDialogInFront();
+        NotOnScreen(Notepad, "minimized");
+
+        // Act
+        var result = CreateSut().CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null);
+
+        // Assert
+        result.Allowed.Should().BeTrue(result.Error);
+        result.Receiving.Should().Be(Notepad);
+        result.Warning.Should().BeNull();
+        _foreground.Verify(f => f.EnsureForeground(Notepad, It.IsAny<int>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("hidden")]
+    [InlineData("minimized")]
+    [InlineData("cloaked")]
+    public void Keyboard_Target_DialogOfItsApplicationInFrontButNotOnScreen_TargetIsBroughtToTheFront(string state)
+    {
+        // Arrange - a foreground window the user cannot see is no dialog to leave in front
+        ApplicationDialogInFront();
+        NotOnScreen(FindBox, state);
+
+        // Act
+        var result = CreateSut().CheckKeyboard(To(Notepad), KeyboardInputKind.Keys, SendKeysParser.Parse("%f{ESC}"));
+
+        // Assert
+        result.Allowed.Should().BeTrue(result.Error);
+        result.Receiving.Should().Be(Notepad);
+        result.Warning.Should().BeNull();
+        _foreground.Verify(f => f.EnsureForeground(Notepad, It.IsAny<int>()), Times.Once);
+    }
+
+    [Fact]
+    public void Keyboard_Target_DialogWhoseOwnersFormALoopInFront_TargetIsBroughtToTheFront()
+    {
+        // Arrange - the dialog's hidden owner and another hidden window own each other: the chain has no top to judge
+        ApplicationDialogInFront();
+        var other = new nint(0x2C0);
+        Window(other, NotepadPid, "notepad", "", owner: HiddenOwner, style: WsPopup);
+        _windows.Setup(w => w.GetWindow(HiddenOwner, GwOwner)).Returns(other);
+
+        // Act
+        var result = CreateSut().CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null);
+
+        // Assert
+        result.Allowed.Should().BeTrue(result.Error);
+        result.Receiving.Should().Be(Notepad);
+        result.Warning.Should().BeNull();
+        _foreground.Verify(f => f.EnsureForeground(Notepad, It.IsAny<int>()), Times.Once);
+    }
+
+    [Fact]
+    public void Keyboard_TargetIsTheConfirmedHost_DialogOfItsApplicationInFront_TargetIsBroughtToTheFront()
+    {
+        // Arrange - the user said yes to input for the terminal window, not for a dialog the terminal does not own
+        var hidden = new nint(0x180);
+        var dialog = new nint(0x190);
+        Window(hidden, TerminalPid, "pwsh", "", style: WsPopup);
+        Window(dialog, TerminalPid, "pwsh", "Find", owner: hidden);
+        _inFront = dialog;
+
+        // Act
+        var result = CreateSut().CheckKeyboard(ConfirmedTerminal, KeyboardInputKind.Text, null);
+
+        // Assert
+        result.Allowed.Should().BeTrue(result.Error);
+        result.Receiving.Should().Be(Terminal);
+        result.Warning.Should().BeNull();
+        _foreground.Verify(f => f.EnsureForeground(Terminal, It.IsAny<int>()), Times.Once);
+    }
+
+    [Fact]
+    public void Keyboard_ForOneElement_DialogOfItsApplicationInFront_TargetIsBroughtToTheFront()
+    {
+        // Arrange - element_action's keys are for an element of the target window, never for a dialog over it
+        ApplicationDialogInFront();
+        var target = To(Notepad) with { FocusRecheck = () => null };
+
+        // Act
+        var result = CreateSut().CheckKeyboard(target, KeyboardInputKind.Text, null);
+
+        // Assert
+        result.Allowed.Should().BeTrue(result.Error);
+        result.Receiving.Should().Be(Notepad);
+        result.Warning.Should().BeNull();
+        _foreground.Verify(f => f.EnsureForeground(Notepad, It.IsAny<int>()), Times.Once);
+    }
+
+    [Fact]
+    public void RecheckKeyboard_DialogOfTheApplicationStillInFront_ReturnsTheApproval_WithItsWarning()
+    {
+        // Arrange
+        ApplicationDialogInFront();
+        var sut = CreateSut();
+        var approved = sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null);
+
+        // Act
+        var again = sut.RecheckKeyboard(approved);
+
+        // Assert
+        again.Should().BeSameAs(approved);
+        again.Warning.Should().NotBeNull();
+        VerifyNoActivation();
+    }
+
+    [Fact]
+    public void RecheckKeyboard_DialogOfTheApplicationClosed_AndTheTargetCameToTheFront_IsTargetLostFocus()
+    {
+        // Arrange - an Esc closed Find and Replace: the rest of the keys would go to the Notepad window, while the result
+        // would name one receiving window for all of them
+        ApplicationDialogInFront();
+        var sut = CreateSut();
+        var approved = sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Keys, SendKeysParser.Parse("{ESC}a"));
+        _inFront = Notepad;
+
+        // Act
+        var result = sut.RecheckKeyboard(approved);
+
+        // Assert - the window that got the first keys is still named, and so is the reason it got them
+        result.ErrorCode.Should().Be(InputErrorCode.TargetLostFocus);
+        result.ReceivingWindow!.Handle.Should().Be(FindBox);
+        result.Warning.Should().Be(approved.Warning);
+        VerifyNoActivation();
+    }
+
+    [Fact]
+    public void RecheckKeyboard_ApplicationDialogOpenedAModalDialogMidway_IsBlockedByModal()
+    {
+        // Arrange - typing into Find and Replace, then its "Replace all?" opened
+        ApplicationDialogInFront();
+        var sut = CreateSut();
+        var approved = sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null);
+        var modal = new nint(0x2A0);
+        Window(modal, NotepadPid, "notepad", "Replace all?", owner: FindBox);
+        Style(FindBox, WsOverlappedWindow | WsVisible | WsDisabled);
+        _inFront = modal;
+
+        // Act
+        var result = sut.RecheckKeyboard(approved);
+
+        // Assert
+        result.ErrorCode.Should().Be(InputErrorCode.BlockedByModal);
+        result.BlockingWindow!.Handle.Should().Be(modal);
+        result.Warning.Should().Be(approved.Warning);
+    }
+
+    [Fact]
+    public void RecheckKeyboard_DialogOfTheApplicationOpenedMidway_IsStillTargetLostFocus()
+    {
+        // Arrange - the keys started in the Notepad window; the rule is about the window in front when the call starts
+        var sut = CreateSut();
+        var approved = sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Keys, SendKeysParser.Parse("^ha"));
+        ApplicationDialogInFront();
+
+        // Act
+        var result = sut.RecheckKeyboard(approved);
+
+        // Assert
+        result.ErrorCode.Should().Be(InputErrorCode.TargetLostFocus);
+        result.ReceivingWindow!.Handle.Should().Be(Notepad);
+        result.Warning.Should().BeNull();
     }
 
     #endregion

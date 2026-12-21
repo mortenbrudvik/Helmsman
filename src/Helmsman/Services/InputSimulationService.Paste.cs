@@ -122,7 +122,7 @@ public partial class InputSimulationService
         }
 
         return sent!.Result is { } result
-            ? new PasteAttempt(result with { ClipboardRestored = back.Restored, Warning = back.Warning }, null, sent.Approved)
+            ? new PasteAttempt(result with { ClipboardRestored = back.Restored, Warning = TakeoverMessages.Combine(result.Warning, back.Warning) }, null, sent.Approved)
             : new PasteAttempt(null, sent.NotPasted, sent.Approved, back);
     }
 
@@ -169,8 +169,8 @@ public partial class InputSimulationService
         var sent = Send(keys, approved);
         if (sent.PausedByUser)
         {
-            return new PasteSend(Finish(new TypeTextResult(false, length, 0, PausedMessage(NothingPasted), InputErrorCode.PausedByUser), approved),
-                null, approved, sent.Inserted > 0);
+            return new PasteSend(Finish(new TypeTextResult(false, length, 0, PausedMessage(NothingPasted), InputErrorCode.PausedByUser), approved,
+                sent.Inserted > 0), null, approved, sent.Inserted > 0);
         }
 
         if (!sent.Complete)
@@ -178,7 +178,7 @@ public partial class InputSimulationService
             return new PasteSend(Finish(new TypeTextResult(false, length, 0,
                 $"SendInput inserted {sent.Inserted} of the {sent.Requested} events of Ctrl+V, so the text may or may not have been " +
                 "pasted; the keys it pressed were released again. Check the window before you paste again.",
-                InputErrorCode.SendInputFailed), approved), null, approved, sent.Inserted > 0);
+                InputErrorCode.SendInputFailed), approved, sent.Inserted > 0), null, approved, sent.Inserted > 0);
         }
 
         return new PasteSend(Finish(new TypeTextResult(true, length, length), approved), null, approved, true);
