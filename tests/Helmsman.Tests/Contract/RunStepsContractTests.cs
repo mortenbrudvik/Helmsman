@@ -201,6 +201,54 @@ public class RunStepsContractTests
         services.Foreground.Verify(f => f.EnsureForeground(It.IsAny<nint>(), It.IsAny<int>()), Times.Never);
     }
 
+    [Fact]
+    public async Task AStepWithAnUnknownControlTypeName_RefusesTheWholeRun_BeforeAnEarlierStepActs()
+    {
+        // Arrange - the run that showed it: steps 1 and 2 had acted before step 3's "Heading" was refused by its tool
+        using var services = new ContractServices(ContractMode.Typical);
+        await using var server = await StartAsync(services);
+
+        // Act
+        var result = await server.CallToolAsync("run_steps", Run("""
+            [
+              { "tool": "element_action", "args": { "action": "invoke", "ref": "w4120035e17" } },
+              { "tool": "wait_for_window", "args": { "window": { "titleContains": "Notepad" } } },
+              { "tool": "wait_for_element", "args": { "controlType": "Heading" }, "optional": true },
+              { "tool": "find_ui_elements", "args": { "controlType": "Heading,Text" } }
+            ]
+            """));
+
+        // Assert - the code and the valid names a direct call gives, with the step; no step was called
+        result.IsError.Should().BeTrue();
+        Body(result)["errorCode"]!.GetValue<string>().Should().Be("InvalidControlType", Text(result));
+        Text(result).Should().Contain("Step 3 (wait_for_element)").And.Contain("Unknown control type: 'Heading'.")
+            .And.Contain("Valid names: ").And.Contain("Nothing was done");
+        services.ElementActions.Verify(a => a.ActAsync(It.IsAny<ElementActionRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+        services.AuditLines().Select(l => (Prop(l, "tool"), Prop(l, "errorCode"))).Should().Equal(("run_steps", "InvalidControlType"));
+    }
+
+    [Theory]
+    [InlineData("""{ "tool": "find_ui_elements", "args": { "name": "Send", "nameMatch": "fuzzy" } }""", "InvalidArguments", "'fuzzy' is not a valid nameMatch value.")]
+    [InlineData("""{ "tool": "wait_for_window", "args": { "window": { "titleContains": "Saved" }, "condition": "shown" }, "optional": true }""", "InvalidArguments", "'shown' is not a valid condition.")]
+    [InlineData("""{ "tool": "mouse_click", "args": { "x": 5, "y": 5, "modifiers": ["ctrl", "hyper"] } }""", "InvalidArguments", "'hyper' is not a valid modifier.")]
+    [InlineData("""{ "tool": "capture_window", "args": { "format": "tiff" } }""", "InvalidFormat", "'tiff' is not a valid image format.")]
+    public async Task AStepWithAValueOutsideAnArgumentsList_RefusesTheWholeRun_WithTheCodeADirectCallGives(string step, string errorCode, string reason)
+    {
+        // Arrange - the served tools say what they bind their parameters as (McpStepDispatcher.ParameterTypesOf)
+        using var services = new ContractServices(ContractMode.Typical);
+        await using var server = await StartAsync(services);
+
+        // Act
+        var result = await server.CallToolAsync("run_steps",
+            Run($"[ {{ \"tool\": \"element_action\", \"args\": {{ \"action\": \"invoke\", \"ref\": \"w4120035e17\" }} }}, {step} ]"));
+
+        // Assert
+        result.IsError.Should().BeTrue();
+        Body(result)["errorCode"]!.GetValue<string>().Should().Be(errorCode, Text(result));
+        Text(result).Should().Contain("Step 2 (").And.Contain(reason).And.Contain("Use one of: ").And.Contain("Nothing was done");
+        services.ElementActions.Verify(a => a.ActAsync(It.IsAny<ElementActionRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Theory]
     [InlineData("""{ "keys": "enter", "windowHandle": null }""")]
     [InlineData("""{ "keys": "enter", "window": null }""")]

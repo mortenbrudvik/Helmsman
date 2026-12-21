@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ModelContextProtocol;
@@ -11,6 +12,13 @@ public interface IStepDispatcher
 {
     /// <summary>The input schema the server serves for <paramref name="tool"/>; null when it does not serve the tool.</summary>
     JsonElement? InputSchemaOf(string tool);
+
+    /// <summary>
+    /// The types <paramref name="tool"/> binds its parameters as, by name, so that a step's value from a fixed list is
+    /// checked before the run as its tool would bind it; null when they are not known, and such a value is then refused
+    /// only when its step runs.
+    /// </summary>
+    IReadOnlyDictionary<string, Type>? ParameterTypesOf(string tool) => null;
 
     /// <summary>
     /// Calls <paramref name="tool"/> with <paramref name="arguments"/> as step <paramref name="stepNumber"/> (1 for the
@@ -45,6 +53,18 @@ public sealed class McpStepDispatcher : IStepDispatcher
 
     /// <inheritdoc/>
     public JsonElement? InputSchemaOf(string tool) => Find(tool)?.ProtocolTool.InputSchema;
+
+    /// <inheritdoc/>
+    /// <remarks>From the tool's method, which the SDK puts first in the metadata of a tool made from one.</remarks>
+    public IReadOnlyDictionary<string, Type>? ParameterTypesOf(string tool) =>
+        Find(tool)?.Metadata.OfType<MethodInfo>().FirstOrDefault() is { } method ? ParameterTypes(method) : null;
+
+    /// <summary>The types of <paramref name="method"/>'s parameters, by the names the SDK binds a call's arguments to.</summary>
+    public static IReadOnlyDictionary<string, Type> ParameterTypes(MethodInfo method)
+    {
+        ArgumentNullException.ThrowIfNull(method);
+        return method.GetParameters().Where(p => p.Name != null).ToDictionary(p => p.Name!, p => p.ParameterType, StringComparer.Ordinal);
+    }
 
     /// <inheritdoc/>
     /// <exception cref="InvalidOperationException">The server does not serve <paramref name="tool"/>; the run checks first.</exception>

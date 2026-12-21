@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
 using Helmsman.Infrastructure;
 
 namespace Helmsman.Tests.Unit.Infrastructure;
@@ -88,10 +90,10 @@ public class StepRunnerTests
     /// <summary>The steps' timeoutMs as the fake dispatcher saw them; null for a step called without one.</summary>
     private List<long?> Timeouts() => _dispatcher.Calls.Select(c => c.Args["timeoutMs"]?.GetValue<long>()).ToList();
 
-    private static string Refusal(Action check)
+    private static string Refusal(Action check, string errorCode = "InvalidArguments")
     {
         var error = check.Should().Throw<ToolErrorException>().Which;
-        error.ErrorCode.Should().Be("InvalidArguments");
+        error.ErrorCode.Should().Be(errorCode);
         error.Message.Should().Contain("Nothing was done");
         return error.Message;
     }
@@ -279,6 +281,111 @@ public class StepRunnerTests
         Check(Step(StepTool.FindUiElements, """{ "name": "Name" }""", id: "find"),
                 Step(StepTool.ElementAction, $$"""{ "action": "invoke", "ref": "{{reference}}" }"""))
             .Should().HaveCount(2);
+    }
+
+    // ---- Values of a fixed list, checked before the run ----
+
+    [Fact]
+    public async Task AnUnknownControlTypeName_InStep3Of4_RefusesTheWholeRun_AndNoStepRuns()
+    {
+        // The run that showed it: the page had been navigated and the window waited for before "Heading" was refused
+        var run = () => RunAsync(
+            Step(StepTool.ElementAction, """{ "action": "invoke", "name": "Next" }"""),
+            Step(StepTool.WaitForWindow, """{ "window": { "titleContains": "Page 2" } }"""),
+            Step(StepTool.WaitForElement, """{ "controlType": "Heading" }""", optional: true),
+            Step(StepTool.FindUiElements, """{ "controlType": "Heading,Text" }"""));
+
+        var error = (await run.Should().ThrowAsync<ToolErrorException>()).Which;
+        error.ErrorCode.Should().Be("InvalidControlType", "a direct call's code for it");
+        error.Message.Should().Contain("Step 3 (wait_for_element)").And.Contain("Unknown control type: 'Heading'.")
+            .And.Contain("Valid names: ").And.Contain("Hyperlink").And.Contain("Nothing was done: the whole run was refused.");
+        _dispatcher.Calls.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(StepTool.FindUiElements, """{ "controlType": "Heading" }""", "Unknown control type: 'Heading'.")]
+    [InlineData(StepTool.FindUiElements, """{ "controlType": "Heading,Text" }""", "Unknown control type: 'Heading'.")]
+    [InlineData(StepTool.FindUiElements, """{ "controlType": "button, Heading ,Link" }""", "Unknown control types: 'Heading', 'Link'.")]
+    [InlineData(StepTool.WaitForElement, """{ "name": "Saved", "controlType": "Label" }""", "Unknown control type: 'Label'.")]
+    [InlineData(StepTool.ElementAction, """{ "action": "invoke", "name": "Save", "controlType": "Btn" }""", "Unknown control type: 'Btn'.")]
+    public void Check_RefusesAnUnknownControlTypeName_AloneOrInAList_AsADirectCallDoes_NamingTheStep(StepTool tool, string args, string reason)
+    {
+        Refusal(() => Check(Step(StepTool.FocusWindow), Step(tool, args)), "InvalidControlType")
+            .Should().Contain("Step 2").And.Contain(reason).And.Contain("Valid names: ").And.Contain("Button");
+    }
+
+    [Theory]
+    [InlineData(StepTool.WaitForElement, """{ "controlType": "Heading" }""", "InvalidControlType")]
+    [InlineData(StepTool.FindUiElements, """{ "name": "Send", "nameMatch": "fuzzy" }""", "InvalidArguments")]
+    public void Check_RefusesAnOptionalStepWithAValueOutsideItsList_ItIsAWrongCallNotAFailedStep(StepTool tool, string args, string errorCode)
+    {
+        Refusal(() => Check(Step(StepTool.FocusWindow), Step(tool, args, optional: true)), errorCode).Should().Contain("Step 2");
+    }
+
+    [Theory]
+    [InlineData(StepTool.FindUiElements, """{ "name": "Send", "nameMatch": "fuzzy" }""", "InvalidArguments", "'fuzzy' is not a valid nameMatch value. Use one of: ")]
+    [InlineData(StepTool.FindUiElements, """{ "name": "Send", "detail": "everything" }""", "InvalidArguments", "'everything' is not a valid detail level.")]
+    [InlineData(StepTool.FindUiElements, """{ "name": "Send", "scope": "screen" }""", "InvalidArguments", "'screen' is not a valid")]
+    [InlineData(StepTool.ElementAction, """{ "action": "press", "name": "Send" }""", "InvalidArguments", "'press' is not a valid action.")]
+    [InlineData(StepTool.ElementAction, """{ "action": "set_value", "name": "To", "value": "a", "mode": "fast" }""", "InvalidArguments", "'fast' is not a valid mode.")]
+    [InlineData(StepTool.WaitForElement, """{ "name": "Saved", "condition": "clickable" }""", "InvalidArguments", "'clickable' is not a valid condition.")]
+    [InlineData(StepTool.WaitForWindow, """{ "window": { "titleContains": "Saved" }, "condition": "shown" }""", "InvalidArguments", "'shown' is not a valid")]
+    [InlineData(StepTool.TypeText, """{ "text": "a", "method": "telepathy" }""", "InvalidArguments", "'telepathy' is not a valid text input method.")]
+    [InlineData(StepTool.MouseClick, """{ "x": 5, "y": 5, "button": "side" }""", "InvalidArguments", "'side' is not a valid mouse button.")]
+    [InlineData(StepTool.MouseClick, """{ "x": 5, "y": 5, "button": 1 }""", "InvalidArguments", "'1' is not a valid mouse button.")]
+    [InlineData(StepTool.MouseClick, """{ "x": 5, "y": 5, "modifiers": ["ctrl", "hyper"] }""", "InvalidArguments", "'hyper' is not a valid modifier.")]
+    [InlineData(StepTool.CaptureWindow, """{ "format": "tiff" }""", "InvalidFormat", "'tiff' is not a valid image format.")]
+    [InlineData(StepTool.CaptureWindow, """{ "output": "clipboard" }""", "InvalidOutputMode", "'clipboard' is not a valid")]
+    public void Check_RefusesAValueOutsideAnArgumentsList_WithTheCodeAndTheValuesADirectCallGives(StepTool tool, string args, string errorCode, string reason)
+    {
+        Refusal(() => Check(Step(StepTool.FocusWindow), Step(tool, args)), errorCode)
+            .Should().Contain("Step 2").And.Contain(reason).And.Contain("Use one of: ");
+        _dispatcher.Calls.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(StepTool.FindUiElements, """{ "controlType": "$steps.find.elements[0].ref" }""")] // resolved during the run: its tool checks the value then
+    [InlineData(StepTool.FindUiElements, """{ "name": "Send", "nameMatch": "$steps.find.elements[0].ref" }""")]
+    [InlineData(StepTool.MouseClick, """{ "x": 5, "y": 5, "modifiers": ["ctrl", "$steps.find.elements[0].ref"] }""")]
+    [InlineData(StepTool.FindUiElements, """{ "controlType": "Button" }""")]
+    [InlineData(StepTool.FindUiElements, """{ "controlType": " button ,EDIT, " }""")]
+    [InlineData(StepTool.FindUiElements, """{ "name": "Send", "controlType": "" }""")]
+    [InlineData(StepTool.FindUiElements, """{ "name": "Send", "controlType": null, "nameMatch": null, "scope": null }""")]
+    [InlineData(StepTool.FindUiElements, """{ "name": "Send", "nameMatch": "Contains", "detail": "FULL", "scope": "window_and_popups" }""")]
+    [InlineData(StepTool.WaitForElement, """{ "controlType": "Text", "condition": "gone" }""")]
+    [InlineData(StepTool.ElementAction, """{ "action": "set-value", "name": "To", "controlType": "Edit", "value": "a" }""")]
+    [InlineData(StepTool.MouseClick, """{ "x": 5, "y": 5, "button": "Right", "modifiers": ["ctrl", "Shift"] }""")]
+    [InlineData(StepTool.MouseClick, """{ "x": 5, "y": 5, "modifiers": "ctrl" }""")] // no list of values at all: its tool refuses it, with the reason
+    [InlineData(StepTool.CaptureWindow, """{ "format": "PNG", "output": "metadata" }""")]
+    public void Check_AcceptsAReferenceWhereAValueOfAListGoes_AndTheValuesTheToolTakes(StepTool tool, string args)
+    {
+        Check(Step(StepTool.FindUiElements, """{ "name": "Name" }""", id: "find"), Step(tool, args)).Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task ValidControlTypeNamesAndValues_RunAsBefore_AndReachTheirToolAsGiven()
+    {
+        var run = await RunAsync(
+            Step(StepTool.FindUiElements, """{ "controlType": "button, Edit", "nameMatch": "contains" }"""),
+            Step(StepTool.WaitForElement, """{ "controlType": "Text", "condition": "exists" }""", optional: true),
+            Step(StepTool.ElementAction, """{ "action": "invoke", "name": "Save", "controlType": "Button" }"""));
+
+        run.Result.Success.Should().BeTrue();
+        var calls = _dispatcher.Calls.ToList();
+        calls.Select(c => c.Tool).Should().Equal("find_ui_elements", "wait_for_element", "element_action");
+        calls[0].Args["controlType"]!.GetValue<string>().Should().Be("button, Edit");
+        calls[0].Args["nameMatch"]!.GetValue<string>().Should().Be("contains");
+        calls[2].Args["controlType"]!.GetValue<string>().Should().Be("Button");
+    }
+
+    [Fact]
+    public void Check_WithADispatcherThatDoesNotKnowTheToolsTypes_LeavesAnEnumValueToItsTool_AndStillChecksControlTypes()
+    {
+        _dispatcher.TypesKnown = false;
+
+        Check(Step(StepTool.FindUiElements, """{ "name": "Send", "nameMatch": "fuzzy" }""")).Should().ContainSingle();
+        Refusal(() => Check(Step(StepTool.FindUiElements, """{ "controlType": "Heading" }""")), "InvalidControlType")
+            .Should().Contain("Step 1");
     }
 
     // ---- The arguments each step gets ----
@@ -1249,20 +1356,27 @@ public class StepRunnerTests
         private static readonly Dictionary<string, string[]> Parameters = new(StringComparer.Ordinal)
         {
             ["focus_window"] = ["handle", "window"],
-            ["find_ui_elements"] = ["handle", "window", "name", "automationId", "controlType", "withinRef", "scope"],
-            ["element_action"] = ["action", "ref", "handle", "window", "name", "automationId", "value", "mode", "scope", "timeoutMs"],
+            ["find_ui_elements"] = ["handle", "window", "name", "nameMatch", "automationId", "controlType", "withinRef", "scope", "detail"],
+            ["element_action"] = ["action", "ref", "handle", "window", "name", "automationId", "controlType", "value", "mode", "scope", "timeoutMs"],
             ["type_text"] = ["text", "method", "windowHandle", "window", "allowHostTarget"],
             ["send_keys"] = ["keys", "windowHandle", "window", "allowHostTarget"],
             ["press_keys"] = ["keys", "windowHandle", "window", "allowHostTarget"],
-            ["mouse_click"] = ["x", "y", "windowHandle", "window", "captureId", "allowHostTarget"],
+            ["mouse_click"] = ["x", "y", "button", "modifiers", "windowHandle", "window", "captureId", "allowHostTarget"],
             ["drag"] = ["fromX", "fromY", "toX", "toY", "windowHandle", "window", "toWindowHandle", "allowHostTarget"],
             ["mouse_move"] = ["x", "y", "windowHandle", "window"],
             ["scroll"] = ["windowHandle", "window", "deltaY"],
             ["wait_for_window"] = ["window", "condition", "timeoutMs"],
-            ["wait_for_element"] = ["window", "ref", "name", "automationId", "scope", "condition", "expected", "timeoutMs"],
+            ["wait_for_element"] = ["window", "ref", "name", "automationId", "controlType", "scope", "condition", "expected", "timeoutMs"],
             ["get_focused_element"] = ["timeoutMs"],
-            ["capture_window"] = ["handle", "window", "ref", "output", "outputPath", "overwrite", "saveToFile"],
+            ["capture_window"] = ["handle", "window", "ref", "format", "output", "outputPath", "overwrite", "saveToFile"],
         };
+
+        /// <summary>The types the real step tools bind their parameters as, read from their methods as the server's dispatcher reads them.</summary>
+        private static readonly Dictionary<string, IReadOnlyDictionary<string, Type>> Types = typeof(StepRunner).Assembly.GetTypes()
+            .SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+            .Select(m => (Method: m, Tool: m.GetCustomAttribute<McpServerToolAttribute>()?.Name))
+            .Where(m => m.Tool != null && Parameters.ContainsKey(m.Tool))
+            .ToDictionary(m => m.Tool!, m => McpStepDispatcher.ParameterTypes(m.Method), StringComparer.Ordinal);
 
         public HashSet<string> NotServed { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, string> Failures { get; } = new(StringComparer.Ordinal);
@@ -1272,6 +1386,11 @@ public class StepRunnerTests
         public ConcurrentDictionary<int, ImageContentBlock> ImagesByStep { get; } = new();
         public ConcurrentQueue<Call> Calls { get; } = new();
         public Action<Call>? OnCall { get; set; }
+
+        /// <summary>False for a dispatcher that does not say what its tools bind their parameters as (the interface's default).</summary>
+        public bool TypesKnown { get; set; } = true;
+
+        public IReadOnlyDictionary<string, Type>? ParameterTypesOf(string tool) => TypesKnown ? Types.GetValueOrDefault(tool) : null;
 
         public JsonElement? InputSchemaOf(string tool)
         {

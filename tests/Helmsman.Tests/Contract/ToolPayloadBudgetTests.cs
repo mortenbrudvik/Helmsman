@@ -167,11 +167,12 @@ public class ToolPayloadBudgetTests
     /// then 67,705 tokens, 270,820 bytes after the review of observe 'changes': what changed false means in the observe
     /// descriptions, and run_steps' observe sentence on its deadline and on a long observation (+112);
     /// then 67,711 tokens, 270,841 bytes after changed false was said for shortly after the act in the observe descriptions (+6);
+    /// then 67,731 tokens, 270,921 bytes after run_steps' description said a value outside an argument's list refuses the run with its tool's code, such as InvalidControlType, not only InvalidArguments (+20);
     /// DefaultToolListTokenBudget measures the tools served by default), so every addition to the surface is a decision. When a change
     /// adds to the surface on purpose, raise it in the same change by what the failure message measures; when a change
     /// trims descriptions, lower it.
     /// </summary>
-    public const int ToolListTokenBudget = 67_711;
+    public const int ToolListTokenBudget = 67_731;
 
     /// <summary>
     /// The token budget of the default tools/list (roadmap M6.1): the tools a server started without HELMSMAN_TOOLSETS,
@@ -203,11 +204,12 @@ public class ToolPayloadBudgetTests
     /// then 57,247 tokens (228,986 bytes) after the capture warnings CaptureUnchangedAfterInput and ExclusiveFullscreen, as for ToolListTokenBudget (+38);
     /// then 57,491 tokens (229,962 bytes) after observe 'changes' and run_steps' observe, as for ToolListTokenBudget (+244);
     /// then 57,604 tokens (230,413 bytes) after the review of observe 'changes', as for ToolListTokenBudget (+113);
-    /// then 57,609 tokens (230,434 bytes) after changed false shortly after the act, as for ToolListTokenBudget (+5).
+    /// then 57,609 tokens (230,434 bytes) after changed false shortly after the act, as for ToolListTokenBudget (+5);
+    /// then 57,629 tokens (230,514 bytes) after its tool's code for a value outside a list in run_steps' description, as for ToolListTokenBudget (+20).
     /// A tool in a toolset that is off by default never moves it; a change to the default
     /// surface raises it by what the failure message measures, in the same change, or lowers it.
     /// </summary>
-    public const int DefaultToolListTokenBudget = 57_609;
+    public const int DefaultToolListTokenBudget = 57_629;
 
     /// <summary>
     /// The token budget of the tools/list a server started with HELMSMAN_TOOLSETS=lean serves: the small surface for agents
@@ -217,10 +219,12 @@ public class ToolPayloadBudgetTests
     /// observe 'changes' and its review merged, as for ToolListTokenBudget on the lean tools (+259); then 23,541 tokens
     /// (94,164 bytes) after changed false shortly after the act, as for ToolListTokenBudget (+3); then 25,428 tokens
     /// (101,711 bytes, 20 tools) with drag, the one lean tool that holds a mouse button down while the pointer moves: without
-    /// it a lean agent could not draw, move a slider, drag and drop or select by dragging (+1,887). A tool that would raise
+    /// it a lean agent could not draw, move a slider, drag and drop or select by dragging (+1,887); then 25,448 tokens
+    /// (101,791 bytes) after its tool's code for a value outside a list in run_steps' description, as for
+    /// ToolListTokenBudget (+20). A tool that would raise
     /// it must be worth more to every lean session than what it costs each round.
     /// </summary>
-    public const int LeanToolListTokenBudget = 25_428;
+    public const int LeanToolListTokenBudget = 25_448;
 
     /// <summary>
     /// The tools of the lean preset with the always-on server toolset, pinned: a tool joins or leaves it as a decision, with
@@ -266,7 +270,7 @@ public class ToolPayloadBudgetTests
         ["process"] = 2_343, // 2,307 after the review's description pass; 2,314 after the review fixes; 2,282 (1,921 before M6.6's list_processes parameters and fields)
         ["layouts"] = 2_035, // 1,997 with HELMSMAN_LAYOUTS_PATH in list_layouts' description; 1,996 with list_layouts' presets folder after the rename to Helmsman (1,998 before); 1,999 with the placements' monitor device name (the review's second description pass); 1,997 after the review fixes; 1,992 (1,181 before M6.8's save_layout placements and apply_layout dryRun and placements)
         ["workspaces"] = 620, // 609: save_workspace and restore_workspace, off by default (roadmap M7.5)
-        ["steps"] = 1_235, // 1,205 with run_steps' observe parameter and sentence (+75); 1,100 at 4.0.0, measured after the review fixes; 1,094 with UserInterrupted and the takeover warning (the review's description pass); 1,062 after the review fixes; 1,055: run_steps alone (roadmap M6.2), its description and the steps' item schema with the tool list
+        ["steps"] = 1_255, // 1,236 with its tool's code for a value outside a list in run_steps' checked-first sentence (+20, from 1,216); 1,205 with run_steps' observe parameter and sentence (+75); 1,100 at 4.0.0, measured after the review fixes; 1,094 with UserInterrupted and the takeover warning (the review's description pass); 1,062 after the review fixes; 1,055: run_steps alone (roadmap M6.2), its description and the steps' item schema with the tool list
         ["browser"] = 4_396, // 4,360 with list_tabs' shownTargetId left out when it cannot be told (the review's second description pass); 4,351 with list_tabs' shown tab, close_debug_browser's ProcessTreeUnreadable and clamped timeouts (the review's description pass); 4,318 after the review fixes; 4,334 without the placement's monitorIndex (3.0.0); 4,356 (4,674 with get_active_browser_url before M6.1b; 4,315 before M6.7's placement monitor)
         ["browser-actions"] = 3_580, // 3,544 with the window selector named without find_windows (the review's description pass); 3,577 (off by default)
         ["browser-script"] = 499, // 463 with the window selector named without find_windows (the review's description pass); 468 (off by default)

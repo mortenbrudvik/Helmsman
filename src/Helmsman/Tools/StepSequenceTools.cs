@@ -75,7 +75,8 @@ public class StepSequenceTools
     [Description("Run up to 50 steps on one window in one call instead of one call each: a form fill (element_action " +
                  "set_value, toggle, select, invoke), a key sequence, a dialog to wait for and answer. A step is a tool " +
                  "of the list with that tool's own args, as a direct call takes them. Every step is checked first: a " +
-                 "wrong one refuses the run (InvalidArguments) and nothing is done. A step that names no window gets " +
+                 "wrong one refuses the run (InvalidArguments, or its tool's code for a value outside a list, such as " +
+                 "InvalidControlType) and nothing is done. A step that names no window gets " +
                  "window; a step may act only on window, its dialogs and its process's windows (get_focused_element and " +
                  "wait_for_window only read, anywhere). The run holds the input gate (no other call's input lands " +
                  "between steps) for at most maxDurationMs, and stops at the first failed step unless it is optional; " +

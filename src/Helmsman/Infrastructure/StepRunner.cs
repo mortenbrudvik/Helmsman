@@ -31,6 +31,9 @@ public readonly record struct StepRunReserve(int TextLength, int Images);
 /// when one is wrong, so nothing was done: 1 to <see cref="MaxSteps"/> steps; unique ids; a tool named, and one the server
 /// serves (the toolsets, HELMSMAN_EXCLUDE_TOOLS and read-only mode apply to steps as to direct calls); arguments the tool
 /// declares, by their exact names as the SDK binds them; handles that are whole numbers (<see cref="HandleArguments"/>);
+/// values of the list an argument takes them from, the control type names (<see cref="ControlTypeArguments"/>) and the
+/// <see cref="ToolEnumAttribute"/> enums, read with the tool's own check and refused with the errorCode a direct call gives
+/// such a value (InvalidControlType, an enum's own; <see cref="ValueRefusal"/>), in an optional step too;
 /// at most <see cref="MaxTextLength"/> characters in all the steps' strings together; references that name an earlier
 /// step and an identifier (<see cref="ReferencePrefix"/>); and none of the arguments a step may not use: allowHostTarget,
 /// type_text's methods paste and auto (a step types: method unicode unless it says keys), element_action's mode paste and
@@ -115,6 +118,9 @@ public sealed partial class StepRunner
     /// <summary>The arguments that name an element, and with it its window.</summary>
     private static readonly string[] RefArguments = ["ref", "withinRef", "listRef"];
 
+    /// <summary>The arguments that take control type names, one or several separated by commas.</summary>
+    private static readonly string[] ControlTypeArguments = ["controlType", "controlTypes"];
+
     /// <summary>
     /// The tools whose timeoutMs is the step's wait, cut to the run's time left, each with the timeoutMs its tool takes when a
     /// call leaves it out (the same constant its parameter defaults to).
@@ -172,7 +178,10 @@ public sealed partial class StepRunner
     /// <summary>
     /// Checks every step before anything runs (see the remarks). Returns the steps with their tools' names.
     /// </summary>
-    /// <exception cref="ToolErrorException">A step is wrong (InvalidArguments); nothing was done.</exception>
+    /// <exception cref="ToolErrorException">
+    /// A step is wrong (InvalidArguments, or the errorCode its tool gives a value outside an argument's list, such as
+    /// InvalidControlType); nothing was done.
+    /// </exception>
     public IReadOnlyList<CheckedStep> Check(IReadOnlyList<RunStep>? steps, IStepDispatcher dispatcher)
     {
         ArgumentNullException.ThrowIfNull(dispatcher);
@@ -224,6 +233,11 @@ public sealed partial class StepRunner
             if (HandleRefusal(arguments) is { } notAHandle)
             {
                 throw Invalid($"{label}: {notAHandle}");
+            }
+
+            if (ValueRefusal(arguments, dispatcher.ParameterTypesOf(tool)) is { } notOfTheList)
+            {
+                throw Refused(notOfTheList.ErrorCode, $"{label}: {notOfTheList.Message}");
             }
 
             if (KeyEvents(tool, arguments, KeyboardLayout.Invariant) is { } keyEvents && InputGuardOptions.FindRefusedChord(keyEvents) is { } refused)
@@ -690,6 +704,55 @@ public sealed partial class StepRunner
 
     private static bool IsReference(JsonNode value) =>
         value is JsonValue text && text.TryGetValue<string>(out var s) && s.StartsWith(ReferencePrefix, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Why an argument's value is not of the list its tool takes it from, with the errorCode a direct call gives it, or null.
+    /// A control type name (<see cref="ControlTypeArguments"/>) is read with the tools' own check
+    /// (<see cref="UIElementService.ParseControlTypes"/>), and an argument its tool binds as a <see cref="ToolEnumAttribute"/>
+    /// enum, a nullable one or an array of them (<paramref name="types"/>, <see cref="IStepDispatcher.ParameterTypesOf"/>) with
+    /// the tools' own converter (<see cref="ToolJson.SerializerOptions"/>), so a step is refused for exactly what its tool
+    /// would refuse. A null is left out, as the tool would leave it; a reference is resolved during the run, and its tool
+    /// checks the value then. Without <paramref name="types"/> the enums are checked only when their step runs.
+    /// </summary>
+    private static (string ErrorCode, string Message)? ValueRefusal(JsonObject arguments, IReadOnlyDictionary<string, Type>? types)
+    {
+        foreach (var name in ControlTypeArguments)
+        {
+            if (StringOf(arguments, name) is { } names && !names.StartsWith(ReferencePrefix, StringComparison.Ordinal) &&
+                UIElementService.ParseControlTypes(names.Split(','), out _) is { } unknown)
+            {
+                return (nameof(UIElementErrorCode.InvalidControlType), unknown);
+            }
+        }
+
+        foreach (var (name, value) in arguments)
+        {
+            if (value == null || types == null || !types.TryGetValue(name, out var type) || !IsFixedValue(type) ||
+                References(value).Any())
+            {
+                continue;
+            }
+
+            try
+            {
+                value.Deserialize(ToolJson.SerializerOptions.GetTypeInfo(type));
+            }
+            catch (ToolArgumentException notAllowed)
+            {
+                return (notAllowed.ErrorCode, notAllowed.Message);
+            }
+            catch (JsonException)
+            {
+                // No value of the list's kind at all (a string where the tool takes an array): its tool says so, when its step runs
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Whether a tool binds <paramref name="type"/> from a fixed list: a <see cref="ToolEnumAttribute"/> enum, a nullable one, or an array of them.</summary>
+    private static bool IsFixedValue(Type type) =>
+        ToolEnumInfo.IsToolEnum(Nullable.GetUnderlyingType(type) ?? (type.IsArray ? type.GetElementType()! : type));
 
     private static string NoHandle(string name) =>
         $"{name} is not a window handle. A handle is a whole number, as find_windows lists it (a JSON number, or a string of " +
@@ -1277,4 +1340,8 @@ public sealed partial class StepRunner
     private static ToolErrorException Invalid(string message, bool addNothingWasDone = true) =>
         new(ToolErrorReporting.InvalidArgumentsErrorCode,
             addNothingWasDone ? message + " Nothing was done: the whole run was refused." : message);
+
+    /// <summary>A refusal of the whole run with the errorCode a step's tool gives what is wrong.</summary>
+    private static ToolErrorException Refused(string errorCode, string message) =>
+        new(errorCode, message + " Nothing was done: the whole run was refused.");
 }

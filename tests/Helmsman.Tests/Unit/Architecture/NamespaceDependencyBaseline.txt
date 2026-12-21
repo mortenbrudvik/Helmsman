@@ -218,6 +218,7 @@ Infrastructure.StepRunner -> Services.KeyboardLayout
 Infrastructure.StepRunner -> Services.PressKeysParser
 Infrastructure.StepRunner -> Services.SendKeysParser
 Infrastructure.StepRunner -> Services.TakeoverMessages
+Infrastructure.StepRunner -> Services.UIElementService  # checks a step's control type names before the run with the tools' own check (ParseControlTypes), not a second list of names; the check has no port yet
 
 ## Infrastructure -> Services (constant): move the limits AuditRecord and StepRunner read (MonitorSelection's, MonitorIdentity's, ElementWaitService's, WindowWaitService's) to Models
 src/Helmsman/Infrastructure/AuditRecord.cs -> Services.MonitorIdentity
