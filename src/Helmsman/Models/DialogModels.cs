@@ -128,7 +128,8 @@ public sealed record FileDialogRequest(
 /// from its file type filter) and that file was the only one of such a name written instead, that file; a warning then
 /// says so.</param>
 /// <param name="SavedPath">FileSavedElsewhere only: the file of <paramref name="FinalPath"/>'s name that was written instead,
-/// in the folder the dialog showed or the user's Documents or Desktop folder.</param>
+/// in the folder the dialog showed or the user's Documents or Desktop folder; or, after a path set without typing, the
+/// file written under the name the box held before, in the folder the dialog showed.</param>
 /// <param name="PromptHandled">True when the application asked whether to replace the existing file and the prompt was answered
 /// (Yes with overwrite true, No otherwise).</param>
 /// <param name="Prompt">A prompt the dialog showed that file_dialog did not answer (an error such as an invalid name, any

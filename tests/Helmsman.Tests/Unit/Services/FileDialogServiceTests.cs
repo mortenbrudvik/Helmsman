@@ -4,10 +4,13 @@ namespace Helmsman.Tests.Unit.Services;
 /// file_dialog's service (roadmap M3.14): the file name box and the default button found by their control ids (never a
 /// caption), the path set and the button pressed only through element_action's service, the replace prompt answered by
 /// overwrite through respond_to_dialog's service, other prompts handed back, and the refusals before anything is typed.
-/// M7.9: a box that does not hold the path after its Value pattern set it gets it typed, and one that still does not is
-/// never confirmed; a save not seen at the path fails, with the file written instead when it is found, and is completed
-/// under the longer name the application made of the path's; a replace prompt that can ask about another file of the
-/// name is not answered.
+/// M7.9: a save's path is typed (Word ignores a name set through the Value pattern, though its box reads back as
+/// holding it) and set through the Value pattern only where it cannot be typed, with a warning; an open's is set
+/// through the Value pattern and typed when the box does not hold it; a box that holds the path neither way is never
+/// confirmed; a save not seen at the path fails, with the file written instead when it is found (under the path's name
+/// in another folder, or under the name the box held before a path set without typing), and is completed under the
+/// longer name the application made of the path's; a replace prompt that can ask about another file of the name is not
+/// answered.
 /// Windows, popups, the search, the action and the dialog service are fakes; the paths are in a temporary folder.
 /// </summary>
 public sealed class FileDialogServiceTests : IDisposable
@@ -43,6 +46,11 @@ public sealed class FileDialogServiceTests : IDisposable
     private bool _applicationSaves = true;
     // The folder the application saves in whatever folder the path names (Word's Save As dialog: the folder it shows)
     private string? _savesIn;
+    // The name the file name box holds when the dialog opens, and an application that takes a name only from typed input
+    // (Word's Save As dialog): a path set through the Value pattern reads back as held, and the file is saved under the
+    // name the box held before, with the extension of the dialog's file type when it has none
+    private string? _heldBefore;
+    private bool _takesOnlyATypedName;
 
     public FileDialogServiceTests()
     {
@@ -105,28 +113,53 @@ public sealed class FileDialogServiceTests : IDisposable
     }
 
     /// <summary>
-    /// The file dialog closes; after a save the application writes the file at the path typed (or under its name in the
-    /// folder a test says it saves in), unless a test says it does not.
+    /// The file dialog closes; after a save the application writes the file at the path put in the box (or under its name
+    /// in the folder a test says it saves in), unless a test says it does not. One that takes only a typed name writes it
+    /// at the path when the path was typed, and else under the name the box held before, in the folder it saves in.
     /// </summary>
     private void DialogCloses()
     {
         _open.Remove(Dialog);
         if (_applicationSaves && _action == FileDialogAction.Save &&
-            _acted.LastOrDefault(a => a.Action == ElementActionKind.SetValue)?.Value is { } typed)
+            _acted.LastOrDefault(a => a.Action == ElementActionKind.SetValue) is { Value: { } path } set)
         {
-            File.WriteAllText(_savesIn == null ? typed : Path.Combine(_savesIn, Path.GetFileName(typed)), "saved by the application");
+            var name = _takesOnlyATypedName ? Path.HasExtension(_heldBefore) ? _heldBefore! : _heldBefore + ".docx" : Path.GetFileName(path);
+            File.WriteAllText(
+                _takesOnlyATypedName && set.Mode == ElementValueMode.Type ? path : Path.Combine(_savesIn ?? Path.GetDirectoryName(path)!, name),
+                "saved by the application");
         }
     }
+
+    /// <summary>What the file name box held before the path was put in it, as element_action read it.</summary>
+    private ElementState? HeldBefore => _heldBefore == null ? null : new ElementState("File name:", true, false, Value: _heldBefore);
 
     /// <summary>
     /// set_value's result: whether the box read back as the path (null: it could not be read), and what it held. The
     /// method is the one the request's mode asks for.
     /// </summary>
-    private static ElementActionResult PathSet(ElementActionRequest request, bool? holdsThePath, string? held = null) => new(
+    private ElementActionResult PathSet(ElementActionRequest request, bool? holdsThePath, string? held = null) => new(
         true, "set_value", request.Ref, (long)Dialog, ElementActionStatus.Done,
         request.Mode == ElementValueMode.Type ? ElementActionMethod.Keyboard : ElementActionMethod.Value,
+        Before: HeldBefore,
         After: holdsThePath == null ? null : new ElementState("File name:", true, false, Value: holdsThePath == true ? request.Value : held),
         OutcomeVerified: holdsThePath);
+
+    /// <summary>
+    /// The path cannot be typed for <paramref name="code"/>; set through the Value pattern, the box holds it. With
+    /// FocusNotOnElement, the default, file_dialog sets it that way instead.
+    /// </summary>
+    private void ThePathCannotBeTyped(string code = nameof(UIElementErrorCode.FocusNotOnElement)) => _set = request =>
+        request.Mode == ElementValueMode.Type
+            ? new ElementActionResult(false, "set_value", request.Ref, Before: HeldBefore, Error: "The path was not typed.", ErrorCode: code)
+            : PathSet(request, true);
+
+    /// <summary>Word's Save As dialog: it shows another folder than the path's, its box holds a name, and only a typed name is taken.</summary>
+    private string WordsSaveAsDialog(string heldBefore = "Alpha needle gammaa")
+    {
+        _heldBefore = heldBefore;
+        _takesOnlyATypedName = true;
+        return _savesIn = AnotherFolder(addressBar: true);
+    }
 
     private FileDialogService CreateSut(IWindowService? windowService = null, TimeSpan? writeWait = null) => new(
         _dialogs.Object, _search.Object, _actions.Object, _popups.Object, _windows.Object, _guard.Object, _session.Object, windowService)
@@ -206,7 +239,7 @@ public sealed class FileDialogServiceTests : IDisposable
     };
 
     [Fact]
-    public async Task Save_SetsTheFullPathByTheBoxsId_PressesButtonOne_AndWaitsForTheDialogToClose()
+    public async Task Save_TypesTheFullPathIntoTheBoxFoundByItsId_PressesButtonOne_AndWaitsForTheDialogToClose()
     {
         var result = await CompleteAsync(NewFile);
 
@@ -215,7 +248,8 @@ public sealed class FileDialogServiceTests : IDisposable
         result.DialogHandle.Should().Be((long)Dialog);
         _acted.Select(a => (a.Ref, a.Action, a.Value)).Should().Equal(
             ("w2e5", ElementActionKind.SetValue, NewFile), ("w2e9", ElementActionKind.Invoke, null));
-        _acted[0].Mode.Should().Be(ElementValueMode.Value);
+        _acted[0].Mode.Should().Be(ElementValueMode.Type, "a save dialog can ignore a name set through the Value pattern");
+        result.Warnings.Should().BeNull();
         _acted[1].Timeout.Should().BeLessThanOrEqualTo(FileDialogService.PressTimeout);
         _queries.Should().OnlyContain(q => q.WindowHandle == Dialog);
         _queries.Should().Contain(q => q.WithinRef == "w2e4");
@@ -1015,34 +1049,116 @@ public sealed class FileDialogServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task ABoxThatKeepsOnlyPartOfThePathItsPatternSet_GetsThePathTyped_AndIsThenConfirmed()
+    public async Task AnApplicationThatTakesOnlyATypedName_SavesAtThePath_BecauseASavesPathIsTyped()
     {
-        // Word's file name box (FileNameControlHost): what the Value pattern set did not stay; the path typed does
-        _set = request => request.Mode == ElementValueMode.Type ? PathSet(request, true) : PathSet(request, false, "ive ");
+        // Word's Save As dialog, measured: a path its box's Value pattern set reads back as held and is ignored; typed, it is taken
+        WordsSaveAsDialog();
+
+        var result = await CompleteAsync(NewFile);
+
+        result.Success.Should().BeTrue(result.Error);
+        (result.Completed, result.FinalPath, result.SavedPath).Should().Be((true, NewFile, null));
+        _acted.Where(a => a.Action == ElementActionKind.SetValue).Should().ContainSingle().Which.Mode.Should().Be(ElementValueMode.Type);
+        File.Exists(NewFile).Should().BeTrue();
+        result.Warnings.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task AnOpen_SetsThePathThroughTheValuePattern()
+    {
+        _combos = [Element("w2e4", "File name:", "1148", "ComboBox")];
+
+        var result = await CompleteAsync(ExistingFile(), FileDialogAction.Open);
+
+        result.Success.Should().BeTrue(result.Error);
+        _acted.Select(a => (a.Action, a.Mode)).Should().Equal(
+            (ElementActionKind.SetValue, ElementValueMode.Value), (ElementActionKind.Invoke, ElementValueMode.Value));
+        result.Warnings.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(null)]
+    public async Task AnOpenDialogsBoxThatDoesNotHoldThePathItsPatternSet_GetsThePathTyped_AndIsThenConfirmed(bool? heldAfterTheSet)
+    {
+        _combos = [Element("w2e4", "File name:", "1148", "ComboBox")];
+        _set = request => request.Mode == ElementValueMode.Type ? PathSet(request, true) : PathSet(request, heldAfterTheSet, "ive ");
+        var file = ExistingFile();
+
+        var result = await CompleteAsync(file, FileDialogAction.Open);
+
+        result.Success.Should().BeTrue(result.Error);
+        _acted.Select(a => (a.Ref, a.Action, a.Value, a.Mode)).Should().Equal(
+            ("w2e5", ElementActionKind.SetValue, file, ElementValueMode.Value),
+            ("w2e5", ElementActionKind.SetValue, file, ElementValueMode.Type),
+            ("w2e9", ElementActionKind.Invoke, null, ElementValueMode.Value));
+        result.Warnings.Should().ContainSingle(w =>
+            w.Contains(heldAfterTheSet == null ? "could not be read back" : "holds 'ive '") && w.Contains("was typed into it"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(null)]
+    public async Task ASaveDialogsBoxThatDoesNotHoldThePathTyped_GetsItSetThroughItsValuePattern_AndASaveSeenAtThePathIsCompleted(bool? heldAfterTyping)
+    {
+        _set = request => request.Mode == ElementValueMode.Type ? PathSet(request, heldAfterTyping, "ive ") : PathSet(request, true);
 
         var result = await CompleteAsync(NewFile);
 
         result.Success.Should().BeTrue(result.Error);
         (result.Completed, result.FinalPath).Should().Be((true, NewFile));
         _acted.Select(a => (a.Ref, a.Action, a.Value, a.Mode)).Should().Equal(
-            ("w2e5", ElementActionKind.SetValue, NewFile, ElementValueMode.Value),
             ("w2e5", ElementActionKind.SetValue, NewFile, ElementValueMode.Type),
+            ("w2e5", ElementActionKind.SetValue, NewFile, ElementValueMode.Value),
             ("w2e9", ElementActionKind.Invoke, null, ElementValueMode.Value));
-        result.Warnings.Should().ContainSingle(w => w.Contains("holds 'ive '") && w.Contains("was typed"));
+        result.Warnings.Should().BeNull("the file was seen written at the path, so the name set without typing was taken");
+    }
+
+    [Theory]
+    [InlineData(nameof(UIElementErrorCode.FocusNotOnElement))]
+    [InlineData(nameof(InputErrorCode.TargetNotForeground))]
+    public async Task APathThatCouldNotBeTyped_BecauseTheBoxTookNoFocus_IsSetThroughTheValuePattern_AndASaveNotSeenSaysSo(string code)
+    {
+        FileDialogService.TypingFailures.Should().Contain(code);
+        ThePathCannotBeTyped(code);
+        _applicationSaves = false;
+
+        var result = await CompleteAsync(NewFile, timeout: ShortTimeout);
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.SaveNotConfirmed));
+        _acted.Select(a => (a.Action, a.Mode)).Should().Equal(
+            (ElementActionKind.SetValue, ElementValueMode.Type), (ElementActionKind.SetValue, ElementValueMode.Value),
+            (ElementActionKind.Invoke, ElementValueMode.Value));
+        result.Warnings.Should().ContainSingle(w =>
+            w.Contains("not typed") && w.Contains(code) && w.Contains("The path was not typed.") && w.Contains("Microsoft Word") &&
+            w.Contains("ignore a name set that way"));
     }
 
     [Fact]
-    public async Task ABoxThatCannotBeReadBack_GetsThePathTyped_AndIsConfirmedOnlyOnceItReadsAsThePath()
+    public async Task APathThatCouldNotBeTyped_AndIsSetThroughTheValuePattern_IsCompletedWithoutAWarning_WhenTheSaveIsSeenAtThePath()
     {
-        _set = request => PathSet(request, request.Mode == ElementValueMode.Type ? true : null);
+        ThePathCannotBeTyped();
 
         var result = await CompleteAsync(NewFile);
 
         result.Success.Should().BeTrue(result.Error);
-        _acted.Select(a => (a.Action, a.Mode)).Should().Equal(
-            (ElementActionKind.SetValue, ElementValueMode.Value), (ElementActionKind.SetValue, ElementValueMode.Type),
-            (ElementActionKind.Invoke, ElementValueMode.Value));
-        result.Warnings.Should().ContainSingle(w => w.Contains("could not be read back") && w.Contains("was typed"));
+        (result.Completed, result.FinalPath).Should().Be((true, NewFile));
+        result.Warnings.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task APathThatCouldBeNeitherTypedNorSet_PressesNothing_AndKeepsTheSetsErrorCode()
+    {
+        _set = request => new ElementActionResult(false, "set_value", request.Ref,
+            Error: request.Mode == ElementValueMode.Type ? "Keyboard focus is elsewhere." : "The element is read-only.",
+            ErrorCode: request.Mode == ElementValueMode.Type ? nameof(UIElementErrorCode.FocusNotOnElement) : nameof(UIElementErrorCode.ActionFailed));
+
+        var result = await CompleteAsync(NewFile);
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.ActionFailed));
+        result.Error.Should().Contain("Keyboard focus is elsewhere.").And.Contain("The element is read-only.").And.Contain("Nothing was pressed");
+        _acted.Should().HaveCount(2).And.OnlyContain(a => a.Action == ElementActionKind.SetValue);
+        result.Warnings.Should().BeNull();
     }
 
     [Fact]
@@ -1057,8 +1173,9 @@ public sealed class FileDialogServiceTests : IDisposable
         result.Error.Should().Contain("holds 'ive '").And.Contain($"holds 'ive {NewFile}'").And.Contain("not pressed");
         (result.Completed, result.FinalPath).Should().Be((false, null));
         _acted.Select(a => (a.Action, a.Mode)).Should().Equal(
-            (ElementActionKind.SetValue, ElementValueMode.Value), (ElementActionKind.SetValue, ElementValueMode.Type));
+            (ElementActionKind.SetValue, ElementValueMode.Type), (ElementActionKind.SetValue, ElementValueMode.Value));
         File.Exists(NewFile).Should().BeFalse();
+        result.Warnings.Should().BeNull();
     }
 
     [Fact]
@@ -1073,18 +1190,141 @@ public sealed class FileDialogServiceTests : IDisposable
         _acted.Should().HaveCount(2).And.OnlyContain(a => a.Action == ElementActionKind.SetValue);
     }
 
-    [Fact]
-    public async Task APathThatCannotBeTyped_PressesNothing_AndKeepsTheTypingsErrorCode()
+    [Theory]
+    [InlineData(nameof(InputErrorCode.PausedByUser))]
+    [InlineData(nameof(InputErrorCode.TargetElevated))]
+    [InlineData(nameof(InputErrorCode.TargetDeniedByPolicy))]
+    [InlineData(nameof(InputErrorCode.TargetIsAgentHost))]
+    [InlineData(nameof(InputErrorCode.UserInterrupted))]
+    [InlineData(nameof(InputErrorCode.BlockedByModal))]
+    [InlineData(nameof(InputErrorCode.TargetLostFocus))]
+    public async Task APathThatMayNotBeTyped_IsRefused_AndIsNotSetThroughTheValuePatternInstead(string code)
     {
-        _set = request => request.Mode == ElementValueMode.Type
-            ? new ElementActionResult(false, "set_value", request.Ref, Error: "Input is paused.", ErrorCode: "PausedByUser")
-            : PathSet(request, false, "ive ");
+        // A refusal of typed input is the call's answer: the Value pattern is no way around it
+        ThePathCannotBeTyped(code);
 
         var result = await CompleteAsync(NewFile);
 
-        result.ErrorCode.Should().Be("PausedByUser");
-        result.Error.Should().Contain("holds 'ive '").And.Contain("Input is paused.").And.Contain("Nothing was pressed");
-        _acted.Should().HaveCount(2).And.OnlyContain(a => a.Action == ElementActionKind.SetValue);
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be(code);
+        result.Error.Should().Contain("The path was not typed.").And.Contain("Nothing was pressed");
+        _acted.Should().ContainSingle().Which.Mode.Should().Be(ElementValueMode.Type);
+        File.Exists(NewFile).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("Alpha needle gammaa")]
+    [InlineData("Alpha needle gammaa.docx")]
+    public async Task AnApplicationThatIgnoresANameSetWithoutTyping_IsFileSavedElsewhere_WithTheFileUnderTheNameTheBoxHeld(string heldBefore)
+    {
+        // Word, measured: the box reads back as holding the path its Value pattern set, and the document is saved under
+        // the name the box held before, in the folder the address bar showed
+        var shown = WordsSaveAsDialog(heldBefore);
+        ThePathCannotBeTyped();
+
+        var result = await CompleteAsync(NewFile, timeout: TimeSpan.FromSeconds(30));
+
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.FileSavedElsewhere));
+        (result.Completed, result.FinalPath, result.SavedPath).Should().Be((false, NewFile, Path.Combine(shown, "Alpha needle gammaa.docx")));
+        result.Error.Should().Contain("ignored the name set in its file name box").And.Contain("savedPath");
+        result.Warnings.Should().ContainSingle(w => w.Contains("not typed") && w.Contains("Microsoft Word"));
+        result.ElapsedMilliseconds.Should().BeLessThan(15_000, "the file is looked for from the short wait on, not when the call's time is used up");
+        File.Exists(NewFile).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task InADialogOfTheAgentsHost_ASaveUnderTheNameTheBoxHeld_IsFileSavedElsewhere_AndWarnsThatThePathWasNotTyped()
+    {
+        var shown = WordsSaveAsDialog();
+        _action = FileDialogAction.Save;
+
+        var result = await CreateSut().CompleteAsync(
+            new FileDialogRequest(Dialog, NewFile, FileDialogAction.Save, AllowHostTarget: true, Timeout: TimeSpan.FromSeconds(30))
+            {
+                ConfirmedHost = new HostTargetApproval(Dialog, 4242)
+            });
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.FileSavedElsewhere));
+        result.SavedPath.Should().Be(Path.Combine(shown, "Alpha needle gammaa.docx"));
+        _acted.Where(a => a.Action == ElementActionKind.SetValue).Should().ContainSingle().Which.Mode.Should().Be(ElementValueMode.Value);
+        result.Warnings.Should().ContainSingle(w => w.Contains("not typed") && w.Contains("agent's host") && w.Contains("Microsoft Word"));
+    }
+
+    [Fact]
+    public async Task ASaveUnderTheNameTheBoxHeld_InThePathsOwnFolder_IsFileSavedElsewhere()
+    {
+        // The dialog shows the path's folder: the application ignored only the name
+        _heldBefore = "Alpha needle gammaa";
+        _takesOnlyATypedName = true;
+        _toolbars = [Element("w2e7", $"Address: {_folder}", "1001", "ToolBar")];
+        ThePathCannotBeTyped();
+
+        var result = await CompleteAsync(NewFile, timeout: TimeSpan.FromSeconds(30));
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.FileSavedElsewhere));
+        result.SavedPath.Should().Be(Path.Combine(_folder, "Alpha needle gammaa.docx"));
+    }
+
+    [Fact]
+    public async Task AFileUnderTheNameTheBoxHeld_ThatWasInTheDialogsFolderBefore_IsNotTakenForTheSave()
+    {
+        var shown = WordsSaveAsDialog();
+        ThePathCannotBeTyped();
+        _applicationSaves = false;
+        File.WriteAllText(Path.Combine(shown, "Alpha needle gammaa.docx"), "an older document of that name");
+
+        var result = await CompleteAsync(NewFile, timeout: ShortTimeout);
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.SaveNotConfirmed));
+        result.SavedPath.Should().BeNull();
+        result.Warnings.Should().ContainSingle(w => w.Contains("not typed"));
+    }
+
+    [Fact]
+    public async Task SeveralFilesWrittenUnderTheNameTheBoxHeld_AreNoConfirmedSave_AndAreNamed()
+    {
+        var shown = WordsSaveAsDialog();
+        ThePathCannotBeTyped();
+        PressCloses(() =>
+        {
+            File.WriteAllText(Path.Combine(shown, "Alpha needle gammaa.docx"), "x");
+            File.WriteAllText(Path.Combine(shown, "Alpha needle gammaa.pdf"), "x");
+        });
+
+        var result = await CompleteAsync(NewFile, timeout: ShortTimeout);
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.SaveNotConfirmed));
+        result.SavedPath.Should().BeNull();
+        result.Error.Should().Contain(Path.Combine(shown, "Alpha needle gammaa.docx")).And.Contain(Path.Combine(shown, "Alpha needle gammaa.pdf"));
+    }
+
+    [Fact]
+    public async Task AFileUnderTheNameTheBoxHeld_IsNotLookedFor_WhenThePathWasTyped()
+    {
+        // Typed, the name is the application's to take; a file under the old name then is another's (an automatic save)
+        var shown = WordsSaveAsDialog();
+        PressCloses(() => File.WriteAllText(Path.Combine(shown, "Alpha needle gammaa.docx"), "x"));
+
+        var result = await CompleteAsync(NewFile, timeout: ShortTimeout);
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.SaveNotConfirmed));
+        result.SavedPath.Should().BeNull();
+        result.Warnings.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ABoxThatHeldAPathBefore_GivesNoNameToLookFor()
+    {
+        // What the box held is a file's name only when it has no folder in it
+        var shown = WordsSaveAsDialog(@"C:\Elsewhere\Alpha.docx");
+        ThePathCannotBeTyped();
+        _applicationSaves = false;
+
+        var result = await CompleteAsync(NewFile, timeout: ShortTimeout);
+
+        result.ErrorCode.Should().Be(nameof(UIElementErrorCode.SaveNotConfirmed));
+        Directory.EnumerateFiles(shown).Should().BeEmpty();
     }
 
     [Fact]

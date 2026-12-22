@@ -61,6 +61,14 @@ public sealed class FileDialogService : IFileDialogService
     /// <summary>The AutomationId of the default button (IDOK): Open or Save, in every language.</summary>
     public const string DefaultButtonId = "1";
 
+    /// <summary>
+    /// The failures of typing a save's path after which it is set through the Value pattern instead: the box did not take
+    /// keyboard focus, or its window did not come to the front, so typing as a way did not work there. Any other failure
+    /// (the user's pause, an elevated or denied target, input in use) is the call's: a refusal is not worked around.
+    /// </summary>
+    public static IReadOnlyList<string> TypingFailures { get; } =
+        [nameof(UIElementErrorCode.FocusNotOnElement), nameof(InputErrorCode.TargetNotForeground)];
+
     private const int MaxEdits = 20;
 
     private readonly IDialogService _dialogs;
@@ -183,45 +191,10 @@ public sealed class FileDialogService : IFileDialogService
             return box.Failure;
         }
 
-        // 2. The full path, through the Value pattern, read back; a box that does not hold it then gets it typed, as a
-        // person enters it, and is read back again
-        var set = await SetPathAsync(call, box.Ref!, fullPath, ElementValueMode.Value, cancellationToken).ConfigureAwait(false);
-        if (!set.Success)
+        // 2. The full path in the file name box, read back
+        if (await PutPathAsync(call, box.Ref!, fullPath, cancellationToken).ConfigureAwait(false) is { } notPut)
         {
-            return call.Fail(set.ErrorCode ?? nameof(UIElementErrorCode.ActionFailed),
-                $"The path could not be put in the dialog's file name box: {set.Error} Nothing was pressed.");
-        }
-
-        if (set.OutcomeVerified != true)
-        {
-            if (request.ConfirmedHost != null)
-            {
-                // The user's yes was to the path set directly, not to keys typed into the agent's host
-                return call.Fail(nameof(UIElementErrorCode.FileNameNotSet),
-                    $"The dialog's file name box {Held(set)} after the path was set through its Value pattern, so the default button " +
-                    "was not pressed. The path is not typed into a dialog of the agent's host. Read the dialog (find_ui_elements) " +
-                    "before you go on.");
-            }
-
-            var typed = await SetPathAsync(call, box.Ref!, fullPath, ElementValueMode.Type, cancellationToken).ConfigureAwait(false);
-            if (!typed.Success)
-            {
-                return call.Fail(typed.ErrorCode ?? nameof(UIElementErrorCode.ActionFailed),
-                    $"The dialog's file name box {Held(set)} after the path was set through its Value pattern, and the path could " +
-                    $"not be typed into it instead: {typed.Error} Nothing was pressed.");
-            }
-
-            if (typed.OutcomeVerified != true)
-            {
-                return call.Fail(nameof(UIElementErrorCode.FileNameNotSet),
-                    $"The dialog's file name box does not hold the path: it {Held(set)} after the path was set through its Value " +
-                    $"pattern, and {Held(typed)} after the path was typed into it (focus, select all, the path as keys). The default " +
-                    "button was not pressed. Read the dialog (find_ui_elements) before you go on.");
-            }
-
-            call.Typed = true;
-            call.Warnings.Add($"The dialog's file name box {Held(set)} after the path was set through its Value pattern, so the " +
-                              "path was typed into it (focus, select all, the path as keys); it holds the path now.");
+            return notPut;
         }
 
         call.FinalPath = fullPath;
@@ -373,9 +346,10 @@ public sealed class FileDialogService : IFileDialogService
     /// at the path. From <see cref="WriteWait"/> on the save is also looked for elsewhere (<see cref="LookElsewhere"/>),
     /// and the one file found there settles it: a longer name in the path's folder is the save, under the name the
     /// application made of the path's (completed, with that file as finalPath and a warning), and the path's name in
-    /// another place a save lands in (<see cref="NoteOtherPlacesAsync"/>: the application did not take the path's folder)
-    /// fails with FileSavedElsewhere and the file as savedPath. With several such files, or none when the time is used up,
-    /// the call fails with SaveNotConfirmed.
+    /// another place a save lands in (<see cref="NoteOtherPlacesAsync"/>: the application did not take the path's folder),
+    /// or the name the box held before a path set without typing in the folder the dialog showed (the application did not
+    /// take the name), fails with FileSavedElsewhere and the file as savedPath. With several such files, or none when the
+    /// time is used up, the call fails with SaveNotConfirmed.
     /// </summary>
     private async Task<FileDialogResult> SavedAsync(FileDialogCall call, CancellationToken cancellationToken)
     {
@@ -408,34 +382,41 @@ public sealed class FileDialogService : IFileDialogService
                 }
                 else
                 {
-                    // A longer name counts once it is no longer being written: a file that still grows can be the
-                    // application's temporary file (report.pdf.part), which it renames to the path when it is done
+                    // A name found by its start counts once it is no longer being written: a file that still grows can be
+                    // the application's temporary file (report.pdf.part), which it renames to the path when it is done
                     var longer = look.LongerNames;
-                    if (longer.Count > 0)
+                    var held = look.HeldNames;
+                    if (longer.Count > 0 || held.Count > 0)
                     {
                         await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
                         longer = [.. longer.Where(file => FileStamp.Of(file.Path) == file.Stamp)];
+                        held = [.. held.Where(file => FileStamp.Of(file.Path) == file.Stamp)];
                     }
 
-                    found = [.. longer.Select(file => file.Path), .. look.OtherPlaces];
+                    found = [.. longer.Concat(held).Select(file => file.Path).Concat(look.OtherPlaces).Distinct(StringComparer.OrdinalIgnoreCase)];
                     if (found is [var only] && look.OtherPlaces.Count == 1)
                     {
                         return call.Fail(nameof(UIElementErrorCode.FileSavedElsewhere),
                             $"The dialog closed, but {NotWritten(call, elapsed)}. A file of that name was written at savedPath " +
                             "meanwhile: the application saved in the folder its dialog showed (or its default folder), not in the " +
-                            "folder of the path. Use or move that file" + (call.Typed
-                                ? "."
-                                : "; to save at the path, open the dialog again, type the path into its file name box (element_action " +
-                                  "set_value with mode type) and press its Save button (invoke).")) with { SavedPath = only };
+                            "folder of the path. Use or move that file.") with { SavedPath = only };
                     }
 
-                    if (found is [var saved])
+                    if (found is [var saved] && longer.Count == 1)
                     {
                         call.Warnings.Add($"The application added to the file name: {NotWritten(call, elapsed, $"'{path}'")}, and '{saved}' was " +
                                           "written meanwhile, the only file in that folder whose name is the path's file name with " +
                                           "more after a full stop (an extension of the dialog's file type). finalPath is that file.");
                         call.FinalPath = saved;
                         return call.Succeed();
+                    }
+
+                    if (found is [var underTheOldName])
+                    {
+                        return call.Fail(nameof(UIElementErrorCode.FileSavedElsewhere),
+                            $"The dialog closed, but {NotWritten(call, elapsed)}. The application ignored the name set in its file " +
+                            "name box: it wrote savedPath meanwhile, under the name the box held before the path was set, in the " +
+                            "folder its dialog showed. Use or move that file.") with { SavedPath = underTheOldName };
                     }
                 }
             }
@@ -453,9 +434,9 @@ public sealed class FileDialogService : IFileDialogService
         {
             return call.Fail(nameof(UIElementErrorCode.SaveNotConfirmed),
                 $"The dialog closed, but {notWritten}. Several files that can be the save were written meanwhile, and which one it " +
-                $"is cannot be told: {string.Join(", ", found.Select(file => $"'{file}'"))} (a longer name in the path's folder, or " +
-                "the path's file name in the folder the dialog showed or a default folder). This is no confirmed save: check them " +
-                "before you rely on one or save again.");
+                $"is cannot be told: {string.Join(", ", found.Select(file => $"'{file}'"))} (a longer name in the path's folder, " +
+                "the path's file name in the folder the dialog showed or a default folder, or the name the file name box held " +
+                "before in the folder the dialog showed). This is no confirmed save: check them before you rely on one or save again.");
         }
 
         return call.Fail(nameof(UIElementErrorCode.SaveNotConfirmed), "The dialog closed, but " + (call.FileBefore.Exists
@@ -477,7 +458,9 @@ public sealed class FileDialogService : IFileDialogService
     /// places a save lands in when the application does not take the folder of the path (Word's Save As dialog saved
     /// under the path's file name in the folder it showed): the path's file name in the folder the dialog shows, when its
     /// address bar names it by its path (<see cref="AddressOf"/>), and in each of <see cref="UsualSaveFolders"/>, with the
-    /// file there as it is now. And the longer names in the path's folder (<see cref="LongerNamesOf"/>). None of it is
+    /// file there as it is now. The longer names in the path's folder (<see cref="NamesFrom"/>). And, when the path was
+    /// set without typing, the files in the folder the dialog shows under the name its file name box held before, with or
+    /// without more after a full stop: where an application saves that ignores a name set that way (Word). None of it is
     /// needed to save, so none of it may hold the press up: the address bar is searched for <see cref="AddressBarTimeout"/>
     /// at most, the places are read side by side off the calling thread (<see cref="WithinAsync"/>), and an address bar
     /// that cannot be read, a folder that does not exist and a place that does not answer in time are left out.
@@ -486,7 +469,7 @@ public sealed class FileDialogService : IFileDialogService
     {
         var bars = await _search.FindAsync(new ElementQuery(call.Dialog, ControlTypes: ["ToolBar"], MaxResults: MaxEdits,
             Timeout: AddressBarTimeout, Scope: ElementSearchScope.Window), cancellationToken).ConfigureAwait(false);
-        var shown = bars.Success ? (bars.Elements ?? []).Select(bar => AddressOf(bar.Name)).OfType<string>() : [];
+        string[] shown = bars.Success ? [.. (bars.Elements ?? []).Select(bar => AddressOf(bar.Name)).OfType<string>()] : [];
         var name = Path.GetFileName(fullPath);
         var places = shown.Concat(UsualSaveFolders)
             .Select(folder => (Folder: folder, Path: Path.Combine(folder, name)))
@@ -495,8 +478,15 @@ public sealed class FileDialogService : IFileDialogService
             .Select(place => WithinAsync<OtherPlace?>(
                 () => FolderExists(place.Folder) ? new OtherPlace(place.Path, FileStamp.Of(place.Path)) : null, cancellationToken))
             .ToArray();
-        var longerNames = WithinAsync(() => LongerNamesOf(fullPath), cancellationToken);
+        var heldNames = shown.Distinct(StringComparer.OrdinalIgnoreCase)
+            .SelectMany(folder => call.HeldBefore.Select(held => (Folder: folder, Name: held)))
+            .Select(place => WithinAsync(
+                () => FolderExists(place.Folder) ? new HeldName(place.Folder, place.Name, NamesFrom(place.Folder, place.Name, itself: true)) : null,
+                cancellationToken))
+            .ToArray();
+        var longerNames = WithinAsync(() => NamesFrom(Path.GetDirectoryName(fullPath)!, name), cancellationToken);
         call.OtherPlaces = [.. (await Task.WhenAll(places).ConfigureAwait(false)).OfType<OtherPlace>()];
+        call.HeldNames = [.. (await Task.WhenAll(heldNames).ConfigureAwait(false)).OfType<HeldName>()];
         call.LongerNames = await longerNames.ConfigureAwait(false);
     }
 
@@ -518,19 +508,21 @@ public sealed class FileDialogService : IFileDialogService
     }
 
     /// <summary>
-    /// The files in the path's folder whose name is the path's file name with more after a full stop ("notes.txt" and
-    /// "notes.tar.gz" for "notes"): what an application writes that adds the extension of its file type to the name. None
-    /// when the folder cannot be read.
+    /// The files in a folder whose name is <paramref name="name"/> with more after a full stop ("notes.txt" and
+    /// "notes.tar.gz" for "notes"): what an application writes that adds the extension of its file type to the name. With
+    /// <paramref name="itself"/> also the file of that very name. None when the folder cannot be read.
     /// </summary>
-    private static Dictionary<string, FileStamp> LongerNamesOf(string path)
+    private static Dictionary<string, FileStamp> NamesFrom(string folder, string name, bool itself = false)
     {
         var files = new Dictionary<string, FileStamp>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            var start = Path.GetFileName(path) + ".";
-            foreach (var file in Directory.EnumerateFiles(Path.GetDirectoryName(path)!, start + "*"))
+            var start = name + ".";
+            foreach (var file in Directory.EnumerateFiles(folder, name + "*"))
             {
-                if (Path.GetFileName(file).StartsWith(start, StringComparison.OrdinalIgnoreCase) && FileStamp.Of(file) is { Exists: true } stamp)
+                var found = Path.GetFileName(file);
+                if ((found.StartsWith(start, StringComparison.OrdinalIgnoreCase) || (itself && found.Equals(name, StringComparison.OrdinalIgnoreCase))) &&
+                    FileStamp.Of(file) is { Exists: true } stamp)
                 {
                     files[file] = stamp;
                 }
@@ -546,14 +538,24 @@ public sealed class FileDialogService : IFileDialogService
 
     /// <summary>
     /// The files written since the press that can be the save not seen at the path: the longer names in the path's folder
-    /// that are new or changed (not looked for when they could not be read before the press), and the other places whose
-    /// file is new or changed.
+    /// that are new or changed (not looked for when they could not be read before the press), the other places whose
+    /// file is new or changed, and the new or changed files under a name the file name box held before
+    /// (<see cref="HeldName"/>).
     /// </summary>
     private static Elsewhere LookElsewhere(FileDialogCall call, string path) => new(
-        call.LongerNames is { } before
-            ? [.. LongerNamesOf(path).Where(file => !before.TryGetValue(file.Key, out var was) || was != file.Value).Select(file => (file.Key, file.Value))]
-            : [],
-        [.. call.OtherPlaces.Where(place => FileStamp.Of(place.Path) is { Exists: true } now && now != place.Before).Select(place => place.Path)]);
+        call.LongerNames is { } before ? WrittenSince(before, Path.GetDirectoryName(path)!, Path.GetFileName(path), path) : [],
+        [.. call.OtherPlaces.Where(place => FileStamp.Of(place.Path) is { Exists: true } now && now != place.Before).Select(place => place.Path)],
+        [.. call.HeldNames.SelectMany(held => WrittenSince(held.Before, held.Folder, held.Name, path, itself: true))]);
+
+    /// <summary>The files of <see cref="NamesFrom"/> that are new or changed since <paramref name="before"/>, the path's own file left out.</summary>
+    private static (string Path, FileStamp Stamp)[] WrittenSince(
+        IReadOnlyDictionary<string, FileStamp> before, string folder, string name, string path, bool itself = false) =>
+    [
+        .. NamesFrom(folder, name, itself)
+            .Where(file => !string.Equals(file.Key, path, StringComparison.OrdinalIgnoreCase) &&
+                           (!before.TryGetValue(file.Key, out var was) || was != file.Value))
+            .Select(file => (file.Key, file.Value))
+    ];
 
     /// <summary>
     /// The folder a file dialog's address bar names: its name ends in the folder's path ("Address: C:\Users\me\Documents",
@@ -573,6 +575,82 @@ public sealed class FileDialogService : IFileDialogService
     }
 
     /// <summary>
+    /// Puts the path in the file name box and reads it back; the call's failure, with nothing pressed, when the box does
+    /// not hold it then. A save types the path (focus, select all, the path as keys), as a person enters it: Word's Save As
+    /// dialog reads a path set through the Value pattern back as held and still saves under the name and in the folder it
+    /// showed, so for a save a box that holds a name set that way proves nothing. An open sets it through the Value
+    /// pattern, which Open dialogs take (Word's too). The other way is the second try when the first left the box without
+    /// the path; for a save also when the path could not be typed for one of <see cref="TypingFailures"/>. A save whose
+    /// path was set without typing says so in a warning unless it is then seen at the path, and notes the name the box
+    /// held before (<see cref="FileDialogCall.HeldBefore"/>). Nothing is typed into a dialog of the agent's host: the
+    /// user's yes was to the path set directly.
+    /// </summary>
+    private async Task<FileDialogResult?> PutPathAsync(FileDialogCall call, string box, string fullPath, CancellationToken cancellationToken)
+    {
+        var request = call.Request;
+        var save = request.Action == FileDialogAction.Save;
+        ElementValueMode[] ways = request.ConfirmedHost != null ? [ElementValueMode.Value]
+            : save ? [ElementValueMode.Type, ElementValueMode.Value]
+            : [ElementValueMode.Value, ElementValueMode.Type];
+        var heldBefore = new List<string>();
+        var without = new List<string>();
+        foreach (var way in ways)
+        {
+            var put = await SetPathAsync(call, box, fullPath, way, cancellationToken).ConfigureAwait(false);
+            if (put.Before is { Value: { } before, ValueTruncated: not true })
+            {
+                heldBefore.Add(before.Trim());
+            }
+
+            var how = way == ElementValueMode.Type ? "typed into it" : "set through its Value pattern";
+            if (!put.Success)
+            {
+                if (way == ElementValueMode.Type && way != ways[^1] && TypingFailures.Contains(put.ErrorCode))
+                {
+                    without.Add($"the path could not be {how} ({put.ErrorCode}: {put.Error})");
+                    continue;
+                }
+
+                return call.Fail(put.ErrorCode ?? nameof(UIElementErrorCode.ActionFailed), without.Count == 0
+                    ? $"The path could not be put in the dialog's file name box: {put.Error} Nothing was pressed."
+                    : $"The dialog's file name box does not hold the path ({string.Join(", and ", without)}), and the path could " +
+                      $"not be {how} instead: {put.Error} Nothing was pressed.");
+            }
+
+            if (put.OutcomeVerified != true)
+            {
+                without.Add($"the box {Held(put)} after the path was {how}");
+                continue;
+            }
+
+            if (save && way == ElementValueMode.Value)
+            {
+                call.SetWithoutTyping =
+                    "The path was put in the dialog's file name box through its Value pattern, not typed: " +
+                    $"{(without.Count == 0 ? "nothing is typed into a dialog of the agent's host" : string.Join(", and ", without))}. " +
+                    "Some applications (Microsoft Word) ignore a name set that way and save under the name and in the folder " +
+                    "their dialog showed.";
+                call.HeldBefore = [.. heldBefore.Where(IsFileName).Distinct(StringComparer.OrdinalIgnoreCase)];
+            }
+            else if (without.Count > 0)
+            {
+                call.Warnings.Add($"The dialog's file name box did not hold the path at first ({string.Join(", and ", without)}), so " +
+                                  $"the path was {how}; it holds the path now.");
+            }
+
+            return null;
+        }
+
+        return call.Fail(nameof(UIElementErrorCode.FileNameNotSet),
+            $"The dialog's file name box does not hold the path: {string.Join(", and ", without)}. The default button was not " +
+            $"pressed.{(request.ConfirmedHost != null ? " The path is not typed into a dialog of the agent's host." : string.Empty)} " +
+            "Read the dialog (find_ui_elements) before you go on.");
+    }
+
+    /// <summary>Whether a text the file name box held is a file's name alone, with no folder in front: what a save under it in the folder shown is looked for by.</summary>
+    private static bool IsFileName(string held) => held.Length > 0 && held.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+
+    /// <summary>
     /// What the file name box held after the path was put in it, for a message: "holds '...'" (the application's text, as
     /// data; the first 200 characters of a longer one), or that it could not be read back.
     /// </summary>
@@ -581,7 +659,7 @@ public sealed class FileDialogService : IFileDialogService
             ? "could not be read back"
             : $"holds '{value}'{(put.After.ValueTruncated == true ? " (its first 200 characters)" : string.Empty)}";
 
-    /// <summary>Puts the path in the file name box: through its Value pattern, or typed (focus, select all, the path as keys).</summary>
+    /// <summary>Puts the path in the file name box one way: through its Value pattern, or typed (focus, select all, the path as keys).</summary>
     private Task<ElementActionResult> SetPathAsync(
         FileDialogCall call, string box, string fullPath, ElementValueMode mode, CancellationToken cancellationToken) =>
         _actions.ActAsync(
@@ -871,8 +949,19 @@ public sealed class FileDialogService : IFileDialogService
     /// <summary>Another place a save can land in, and the file there before the default button was pressed.</summary>
     private readonly record struct OtherPlace(string Path, FileStamp Before);
 
-    /// <summary>What <see cref="LookElsewhere"/> found written since the press: longer names in the path's folder, as they are, and other places.</summary>
-    private sealed record Elsewhere(IReadOnlyList<(string Path, FileStamp Stamp)> LongerNames, IReadOnlyList<string> OtherPlaces);
+    /// <summary>
+    /// A name the file name box held before a save's path was set without typing, in a folder the dialog showed, and the
+    /// files there under it (the name, or the name with more after a full stop) before the default button was pressed.
+    /// </summary>
+    private sealed record HeldName(string Folder, string Name, IReadOnlyDictionary<string, FileStamp> Before);
+
+    /// <summary>
+    /// What <see cref="LookElsewhere"/> found written since the press: longer names in the path's folder, as they are,
+    /// other places, and files under a name the box held before, as they are.
+    /// </summary>
+    private sealed record Elsewhere(
+        IReadOnlyList<(string Path, FileStamp Stamp)> LongerNames, IReadOnlyList<string> OtherPlaces,
+        IReadOnlyList<(string Path, FileStamp Stamp)> HeldNames);
 
     /// <summary>A search's result, the ref it found, or the call's failure.</summary>
     private sealed record Found(string? Ref, FileDialogResult? Failure)
@@ -893,8 +982,17 @@ public sealed class FileDialogService : IFileDialogService
 
         public bool PromptHandled { get; set; }
 
-        /// <summary>Whether the path was typed into the file name box, which did not hold it after its Value pattern set it.</summary>
-        public bool Typed { get; set; }
+        /// <summary>
+        /// Save: the warning that the path was set through the Value pattern, not typed, which an application may ignore
+        /// (<see cref="PutPathAsync"/>); null when it was typed. Part of every result but a save seen written.
+        /// </summary>
+        public string? SetWithoutTyping { get; set; }
+
+        /// <summary>Save, with <see cref="SetWithoutTyping"/>: the file names the box held before the path was put in it.</summary>
+        public IReadOnlyList<string> HeldBefore { get; set; } = [];
+
+        /// <summary>Save: where a file under one of <see cref="HeldBefore"/> can be written, as the files there were then (<see cref="NoteOtherPlacesAsync"/>).</summary>
+        public IReadOnlyList<HeldName> HeldNames { get; set; } = [];
 
         /// <summary>The file at the path just before the default button was pressed, to see whether a save wrote it.</summary>
         public FileStamp FileBefore { get; set; }
@@ -902,7 +1000,7 @@ public sealed class FileDialogService : IFileDialogService
         /// <summary>Save: where else a file of the path's name can be written, as those files were then (<see cref="NoteOtherPlacesAsync"/>).</summary>
         public IReadOnlyList<OtherPlace> OtherPlaces { get; set; } = [];
 
-        /// <summary>Save: the longer names in the path's folder just before the press (<see cref="LongerNamesOf"/>); null when they could not be read in time.</summary>
+        /// <summary>Save: the longer names in the path's folder just before the press (<see cref="NamesFrom"/>); null when they could not be read in time.</summary>
         public IReadOnlyDictionary<string, FileStamp>? LongerNames { get; set; }
 
         public List<string> Warnings { get; } = [];
@@ -923,7 +1021,8 @@ public sealed class FileDialogService : IFileDialogService
 
         public FileDialogResult Fail(string code, string error) => new(
             false, Action, (long)Dialog, Completed: false, FinalPath, PromptHandled: PromptHandled,
-            Warnings: Warnings.Count == 0 ? null : [.. Warnings], Error: error, ErrorCode: code, ElapsedMilliseconds: Elapsed);
+            Warnings: SetWithoutTyping != null ? [.. Warnings, SetWithoutTyping] : Warnings.Count == 0 ? null : [.. Warnings],
+            Error: error, ErrorCode: code, ElapsedMilliseconds: Elapsed);
 
         public FileDialogResult Succeed() => new(
             true, Action, (long)Dialog, Completed: true, FinalPath, PromptHandled: PromptHandled,

@@ -418,16 +418,17 @@ public enum UIElementErrorCode
     TargetIsAgentHost = 25,
 
     /// <summary>
-    /// file_dialog: the dialog's file name box did not hold the path, read back, after it was set through the Value pattern
-    /// and then typed (focus, select all, the path as keys; never typed into a dialog of the agent's host). The error says
-    /// what the box held. The default button was not pressed.
+    /// file_dialog: the dialog's file name box did not hold the path, read back, after it was typed (focus, select all, the
+    /// path as keys; never into a dialog of the agent's host) and after it was set through the Value pattern (a save types
+    /// first, an open sets first). The error says what the box held. The default button was not pressed.
     /// </summary>
     FileNameNotSet = 26,
 
     /// <summary>
     /// file_dialog with action save: the dialog closed, no file was written at the path, and a file of the path's name was
     /// written meanwhile in the folder the dialog showed or the user's Documents or Desktop folder (the result's savedPath):
-    /// the application did not take the folder of the path.
+    /// the application did not take the folder of the path. Or, after a path set without typing, a file under the name the
+    /// box held before was written in the folder the dialog showed: the application ignored the name set in its box.
     /// </summary>
     FileSavedElsewhere = 27,
 
