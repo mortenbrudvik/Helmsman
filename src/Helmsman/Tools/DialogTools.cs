@@ -113,8 +113,8 @@ public class DialogTools
 
     [McpServerTool(Name = "file_dialog", Title = "Complete File Dialog", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Complete an Open or Save As dialog with a full path, in one call and in any language: puts the path in the " +
-                 "dialog's file name box (by its control id, through the Value pattern, read back; typed instead when the box " +
-                 "does not hold it, and FileNameNotSet with nothing pressed when it still does not), presses its Open or Save button (id 1), " +
+                 "dialog's file name box (by its control id, read back: typed for save, the Value pattern for open, else the " +
+                 "other way; FileNameNotSet, nothing pressed, when the box still does not hold it), presses its Open or Save button (id 1), " +
                  "answers the 'already exists, replace?' prompt (Yes only with overwrite true; else No, FileExists) and waits for " +
                  "the dialog to close. Name the file dialog by handle (the openedPopup of the menu item or button that opened it) " +
                  "or window (the app's window: its modal file dialog); without either it is refused (InvalidArguments). " +

@@ -6,11 +6,14 @@ namespace Helmsman.Services.Interfaces;
 /// file_dialog (roadmap M3.14): completes an Open or Save As dialog with a full path, by the dialog's control ids, never its
 /// captions, so it works in every language: the file name box (the Edit inside the ComboBox 1148 or FileNameControlHost,
 /// an Edit 1148, or an old-style dialog's Edit 1152 next to its ComboBox 1136 or 1137: ids only file dialogs have, so the
-/// path is never typed into another dialog) gets the path through element_action set_value (the Value pattern), which
-/// reads it back; a box that does not hold the path then (it reads something else, or cannot be read) gets it typed, as a
-/// person enters it (set_value with mode type: focus, select all, the path as keys; not in a dialog of the agent's host),
-/// and is read back again, and a box that still does not hold it ends the call with nothing pressed (FileNameNotSet,
-/// saying what the box held). The
+/// path is never typed into another dialog) gets the path through element_action set_value, which reads it back. A save
+/// types it, as a person enters it (mode type: focus, select all, the path as keys): Word's Save As dialog reads a path
+/// set through the Value pattern back as held and ignores it. An open sets it through the Value pattern. A box that does
+/// not hold the path then (it reads something else, or cannot be read) gets it the other way and is read back again; a
+/// save's path is also set through the Value pattern when the box takes no keyboard focus, and in a dialog of the
+/// agent's host, where nothing is typed. Another failure to type is the call's. A save whose path was set without
+/// typing warns of it unless it is seen at the path. A box that holds the path neither way ends the call with nothing
+/// pressed (FileNameNotSet, saying what the box held). The
 /// default button (AutomationId 1, IDOK: Open or Save) is pressed through element_action invoke, a replace prompt (a
 /// dialog of the file dialog with the standard Yes and No buttons, while the file exists, whose text names the file; by
 /// its full path while a file of its name is also in another place a save lands in, since the prompt may ask about that
@@ -20,8 +23,9 @@ namespace Helmsman.Services.Interfaces;
 /// the call has time (at least 500 ms). From 2 s on the save is also looked for elsewhere: the one file written under a
 /// longer name in the path's folder (the application added an extension) completes the save with that file as finalPath
 /// and a warning, and a file of the path's name written in the folder the dialog showed or the user's Documents or
-/// Desktop folder (an application that keeps its dialog's folder: Word did, with the path set through the Value pattern)
-/// fails it with FileSavedElsewhere and the file written instead. A save not seen when the time is used up fails with
+/// Desktop folder (an application that keeps its dialog's folder), or, after a path set without typing, a file under the
+/// name the box held before in the folder the dialog showed (an application that ignores the name: Word), fails it with
+/// FileSavedElsewhere and the file written instead. A save not seen when the time is used up fails with
 /// SaveNotConfirmed. Open is refused in a dialog whose file name box only a Save As dialog has (FileNameControlHost).
 /// </summary>
 /// <remarks>
