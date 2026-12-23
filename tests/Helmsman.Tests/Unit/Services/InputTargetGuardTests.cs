@@ -1523,6 +1523,7 @@ public class InputTargetGuardTests
         // Assert - the window that got the first keys is still named, and so is the reason it got them
         result.ErrorCode.Should().Be(InputErrorCode.TargetLostFocus);
         result.ReceivingWindow!.Handle.Should().Be(FindBox);
+        result.Error.Should().Contain("'Untitled - Notepad'").And.Contain("is in front now, not 'Find and Replace'");
         result.Warning.Should().Be(approved.Warning);
         VerifyNoActivation();
     }
@@ -1684,10 +1685,10 @@ public class InputTargetGuardTests
     }
 
     [Fact]
-    public void RecheckKeyboard_TargetIsAModalDialog_FocusComesBackToIt_IsTargetLostFocus_NotBlockedByModal()
+    public void RecheckKeyboard_TargetIsAModalDialog_FocusComesBackToIt_Continues()
     {
         // Arrange - the target is Notepad's modal Save As dialog (Notepad is disabled); typing went into a
-        // modeless window of the dialog, then that window closed and the dialog itself came back to the front
+        // modeless window of the dialog, then the dialog itself came back to the front
         Style(Notepad, WsOverlappedWindow | WsVisible | WsDisabled);
         var help = new nint(0x260);
         Window(help, NotepadPid, "notepad", "Help", owner: NotepadDialog);
@@ -1702,12 +1703,10 @@ public class InputTargetGuardTests
         // Act
         var result = sut.RecheckKeyboard(approved);
 
-        // Assert - the dialog is the target, not a modal dialog over it. The call still stops (roadmap M7.14, it went on
-        // before): the keys went to the window that closed, and the result names that one window
-        result.Allowed.Should().BeFalse();
-        result.ErrorCode.Should().Be(InputErrorCode.TargetLostFocus);
-        result.ReceivingWindow!.Handle.Should().Be((long)help);
-        result.Error.Should().Contain("'Save As'").And.Contain("is in front now, not 'Help'");
+        // Assert - the dialog is the target, not a modal dialog over it; and it is the window the call's first keys went
+        // to, so the call goes on in it (roadmap M7.14)
+        result.Allowed.Should().BeTrue(result.Error);
+        result.Receiving.Should().Be(NotepadDialog);
     }
 
     [Fact]
@@ -1780,6 +1779,104 @@ public class InputTargetGuardTests
         result.Allowed.Should().BeTrue(result.Error);
         result.Receiving.Should().Be(help);
         result.ReceivingIsOwned.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Keyboard_Approval_NamesTheWindowTheFirstKeysGoTo_AndARecheckKeepsIt()
+    {
+        // Arrange - the first check names the window in front as the call's first receiver
+        var sut = CreateSut();
+        var approved = sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null);
+        approved.FirstReceivingWindow!.Handle.Should().Be((long)Notepad);
+
+        // Act - the target opened a dialog, and the next batch goes into it
+        _inFront = NotepadDialog;
+        var result = sut.RecheckKeyboard(approved);
+
+        // Assert - the receiving window moved on, the first one did not
+        result.Receiving.Should().Be(NotepadDialog);
+        result.ReceivingWindow!.Handle.Should().Be((long)NotepadDialog);
+        result.FirstReceivingWindow!.Handle.Should().Be((long)Notepad);
+        ApprovedIntoTheDialogTheTargetOwns(sut).FirstReceivingWindow!.Handle.Should().Be((long)NotepadDialog);
+    }
+
+    [Fact]
+    public void RecheckKeyboard_TheDialogTheFirstReceiverOpenedClosedAgain_ContinuesInTheFirstReceiver()
+    {
+        // Arrange - Ctrl+G in a document: the first key went to the document, a re-check saw Go To in front and the keys
+        // went on into it, then Enter closed it. Coming back to the window that got the first key is not a change of
+        // window, whether or not a re-check saw the dialog meanwhile
+        var sut = CreateSut();
+        var approved = sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Text, null);
+        _inFront = NotepadDialog;
+        approved = sut.RecheckKeyboard(approved);
+        approved.Allowed.Should().BeTrue(approved.Error);
+        approved.Receiving.Should().Be(NotepadDialog);
+        _inFront = Notepad;
+
+        // Act
+        var result = sut.RecheckKeyboard(approved);
+
+        // Assert
+        result.Allowed.Should().BeTrue(result.Error);
+        result.Receiving.Should().Be(Notepad);
+        result.ReceivingIsOwned.Should().BeFalse();
+        result.FirstReceivingWindow!.Handle.Should().Be((long)Notepad);
+    }
+
+    [Fact]
+    public void RecheckKeyboard_NoTarget_TheDialogTheFirstReceiverOpenedClosedAgain_ContinuesInTheFirstReceiver()
+    {
+        // Arrange - the same without a named window
+        _inFront = Notepad;
+        var sut = CreateSut();
+        var approved = sut.CheckKeyboard(InputTarget.None, KeyboardInputKind.Text, null);
+        _inFront = NotepadDialog;
+        approved = sut.RecheckKeyboard(approved);
+        approved.Allowed.Should().BeTrue(approved.Error);
+        _inFront = Notepad;
+
+        // Act & Assert
+        var result = sut.RecheckKeyboard(approved);
+        result.Allowed.Should().BeTrue(result.Error);
+        result.Receiving.Should().Be(Notepad);
+    }
+
+    [Fact]
+    public void RecheckKeyboard_TheFirstReceiverClosedWhileItsOwnDialogHadTheKeys_IsTargetLostFocus_NamingTheFirstReceiver()
+    {
+        // Arrange - the first keys went to the target's Save As dialog, a re-check saw its Help window and went on into
+        // it, then both closed and the target is in front: not a window the first receiver owns
+        var sut = CreateSut();
+        var approved = ApprovedIntoTheDialogTheTargetOwns(sut);
+        var help = new nint(0x260);
+        Window(help, NotepadPid, "notepad", "Help", owner: NotepadDialog);
+        _inFront = help;
+        approved = sut.RecheckKeyboard(approved);
+        approved.Allowed.Should().BeTrue(approved.Error);
+        _inFront = Notepad;
+
+        // Act
+        var result = sut.RecheckKeyboard(approved);
+
+        // Assert - the error names the window the call started in; receivingWindow is the last one that got keys
+        result.ErrorCode.Should().Be(InputErrorCode.TargetLostFocus);
+        result.ReceivingWindow!.Handle.Should().Be((long)help);
+        result.Error.Should().Contain("'Untitled - Notepad'").And.Contain("is in front now, not 'Save As'");
+    }
+
+    [Fact]
+    public void RecheckKeyboard_AnApprovalWithoutAFirstReceiver_TakesTheReceivingWindowAsTheFirst()
+    {
+        // Arrange - a result that another implementer built with Allow alone
+        var sut = CreateSut();
+        var approved = ApprovedIntoTheDialogTheTargetOwns(sut) with { FirstReceivingWindow = null };
+        _inFront = Notepad;
+
+        // Act & Assert
+        var result = sut.RecheckKeyboard(approved);
+        result.ErrorCode.Should().Be(InputErrorCode.TargetLostFocus);
+        result.Error.Should().Contain("is in front now, not 'Save As'");
     }
 
     [Fact]

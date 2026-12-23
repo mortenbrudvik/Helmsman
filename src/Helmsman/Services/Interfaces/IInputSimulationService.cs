@@ -43,8 +43,9 @@ public interface IInputSimulationService
     /// (<see cref="PressKeysParser"/>), mapped with the target window's keyboard layout and sent exactly as send_keys sends
     /// its keys: the pause chord is refused, the guard checks every chord first (DestructiveChordNeedsTarget,
     /// KeysAfterFocusChange), and each batch is checked again before it is sent. Every press is a batch of its own, a chord
-    /// with its modifiers, so the window in front is read again before each (roadmap M7.14); with holdMs a chord's keys stay
-    /// down that long, within this call only. KeysSent counts the presses sent. After a press that can close a window (Esc,
+    /// with its modifiers, so the window in front is read again before each (roadmap M7.14), and between two presses the
+    /// user's own keystrokes can arrive (the presses of a call are not one uninterruptible batch); with holdMs a chord's
+    /// keys stay down that long, within this call only. KeysSent counts the presses sent. After a press that can close a window (Esc,
     /// Enter, Alt+F4, Ctrl+F4, Ctrl+W) with more to come, into a window that has an owner, the call waits up to
     /// <see cref="InputSimulationService.ReceiverCloseWait"/> for that window to leave the front, and then stops
     /// (TargetLostFocus) instead of sending the rest to the window behind it.

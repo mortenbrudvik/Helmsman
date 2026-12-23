@@ -234,11 +234,15 @@ public sealed class InputTargetGuard : IInputTargetGuard
     /// <summary>
     /// Keys may go to <paramref name="receiving"/>, the foreground window. Says whether another window owns it
     /// (<see cref="InputGuardResult.ReceivingIsOwned"/>, roadmap M7.14): a dialog, which a key such as Esc or Enter can close.
+    /// <paramref name="first"/> is the window the call's first batch went to, which a re-check carries on
+    /// (<see cref="InputGuardResult.FirstReceivingWindow"/>); null at the first check, where it is this window.
     /// </summary>
-    private InputGuardResult Approve(InputTarget target, nint receiving, WindowSummary receivingWindow, nint anchor) =>
+    private InputGuardResult Approve(InputTarget target, nint receiving, WindowSummary receivingWindow, nint anchor,
+        WindowSummary? first = null) =>
         InputGuardResult.Allow(target, receiving, receivingWindow, anchor) with
         {
-            ReceivingIsOwned = _windows.GetWindow(receiving, NativeEnums.GW_OWNER) != nint.Zero
+            ReceivingIsOwned = _windows.GetWindow(receiving, NativeEnums.GW_OWNER) != nint.Zero,
+            FirstReceivingWindow = first ?? receivingWindow
         };
 
     public InputGuardResult RecheckKeyboard(InputGuardResult approved)
@@ -281,16 +285,20 @@ public sealed class InputTargetGuard : IInputTargetGuard
             return approved;
         }
 
-        // Another window is in front: carry on only into a window of the same target that the window the keys went to owns
-        // (a dialog it opened). Not into the window behind it (roadmap M7.14): when the dialog that got the keys closes, its
-        // owner comes to the front, and that can be the target itself. The result names one receiving window, and the keys
-        // after a key that closed it (Esc, then a letter) were not written for the window behind.
+        // Another window is in front: carry on only while it is the window the call's first batch went to, or a window of
+        // the same target that this first window owns (a dialog it opened, and back from it). Not into the window behind
+        // the first one (roadmap M7.14): when the dialog that got the first keys closes, its owner comes to the front, and
+        // that can be the target itself. The keys after a key that closed it (Esc, then a letter) were not written for the
+        // window behind. The first window, not the one the last check saw: a dialog the first window opened may or may not
+        // have been in front at a check, and the call must end the same way either way.
+        var first = approved.FirstReceivingWindow ?? approved.ReceivingWindow;
+        var firstReceiving = first is { } named ? (nint)named.Handle : approved.Receiving;
         if (foreground == nint.Zero || approved.Anchor == nint.Zero || !_foreground.IsInFront(approved.Anchor) ||
-            !WindowOwnerChain.IsOwnedBy(_windows, foreground, approved.Receiving))
+            !WindowOwnerChain.IsOwnedBy(_windows, foreground, firstReceiving))
         {
             var front = foreground == nint.Zero ? null : Describe(foreground);
             return InputGuardResult.Refuse(InputErrorCode.TargetLostFocus,
-                $"The foreground window changed: {Name(front)} is in front now, not {Name(approved.ReceivingWindow)} " +
+                $"The foreground window changed: {Name(front)} is in front now, not {Name(first)} " +
                 "or a window it owns. Nothing more was sent. Check which window you mean, then send what is left in a new " +
                 "call with its windowHandle.",
                 approved.Target, approved.ReceivingWindow);
@@ -309,7 +317,7 @@ public sealed class InputTargetGuard : IInputTargetGuard
             return ModalRefusal(approved.Target, window, "Nothing more was sent.");
         }
 
-        return Approve(approved.Target, foreground, window.Summary, approved.Anchor);
+        return Approve(approved.Target, foreground, window.Summary, approved.Anchor, first);
     }
 
     public InputGuardResult CheckMouse(int x, int y, InputTarget target)

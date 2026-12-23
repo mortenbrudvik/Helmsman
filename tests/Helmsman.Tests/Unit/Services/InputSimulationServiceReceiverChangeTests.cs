@@ -118,11 +118,14 @@ public class InputSimulationServiceReceiverChangeTests
     /// <summary>
     /// The application acts on a press of <paramref name="virtualKey"/> by bringing <paramref name="next"/> to the front
     /// (the window that received the key closed), <paramref name="after"/> SendInput took the key: at once with zero.
+    /// Several keys can each have their window.
     /// </summary>
     private void OnKey(ushort virtualKey, nint next, TimeSpan after = default)
     {
+        var others = _input.BeforeSend;
         _input.BeforeSend = batch =>
         {
+            others?.Invoke(batch);
             if (_inFront == next || !batch.Any(e => e.Code == virtualKey && (e.Flags & KeyUp) == 0))
             {
                 return;
@@ -428,6 +431,222 @@ public class InputSimulationServiceReceiverChangeTests
         result.Success.Should().BeTrue(result.Error);
         result.KeysSent.Should().Be(3);
         result.ReceivingWindow!.Handle.Should().Be(GoTo);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(20)]
+    public async Task PressKeys_TheTargetOpensADialog_ThatEnterClosesAgain_GoesOnInTheTarget(int closesAfterMs)
+    {
+        // Arrange - Ctrl+G opens the document's Go To box, which the check before "4" sees; Enter closes it again
+        _inFront = Document;
+        OnKey('G', GoTo);
+        OnKey(VkReturn, Document, TimeSpan.FromMilliseconds(closesAfterMs));
+
+        // Act
+        var result = await CreateSut().PressKeysAsync(KeyList.Of("ctrl+g 4 2 enter x"), 1, 0, 0, To(Document));
+
+        // Assert - back in the window that got the first key is not another window: "x" is sent
+        result.Success.Should().BeTrue(result.Error);
+        result.ErrorCode.Should().Be(InputErrorCode.None);
+        result.KeysSent.Should().Be(5);
+        KeysPressed().Where(key => key is not (VkControl or VkLControl))
+            .Should().Equal((ushort)'G', (ushort)'4', (ushort)'2', VkReturn, (ushort)'X');
+        result.ReceivingWindow!.Handle.Should().Be(Document, "the window the last key went to");
+        result.ForegroundAfter!.Handle.Should().Be(Document);
+        _delays.Sum(d => d.TotalMilliseconds).Should().Be(closesAfterMs, "after Enter the call waits for Go To, the window that got it");
+        VerifyNothingIsDown();
+    }
+
+    [Fact]
+    public async Task PressKeys_TheTargetOpensADialogThatNoCheckSees_EndsAsWhenAChecksSawIt()
+    {
+        // Arrange - the same keys, but Go To opened and closed between two checks: the document is in front at each
+        _inFront = Document;
+
+        // Act
+        var result = await CreateSut().PressKeysAsync(KeyList.Of("ctrl+g 4 2 enter x"), 1, 0, 0, To(Document));
+
+        // Assert - the same result as in the test above
+        result.Success.Should().BeTrue(result.Error);
+        result.ErrorCode.Should().Be(InputErrorCode.None);
+        result.KeysSent.Should().Be(5);
+        KeysPressed().Where(key => key is not (VkControl or VkLControl))
+            .Should().Equal((ushort)'G', (ushort)'4', (ushort)'2', VkReturn, (ushort)'X');
+        result.ReceivingWindow!.Handle.Should().Be(Document);
+        result.ForegroundAfter!.Handle.Should().Be(Document);
+        _delays.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task PressKeys_TheDialogTheTargetOpenedIsSeenOnlyAfterEnter_GoesOnIntoIt()
+    {
+        // Arrange - a slow application: Go To comes to the front only while Enter is sent
+        _inFront = Document;
+        OnKey(VkReturn, GoTo);
+
+        // Act
+        var result = await CreateSut().PressKeysAsync(KeyList.Of("ctrl+g 4 2 enter x"), 1, 0, 0, To(Document));
+
+        // Assert - a window the first receiver owns
+        result.Success.Should().BeTrue(result.Error);
+        result.KeysSent.Should().Be(5);
+        result.ReceivingWindow!.Handle.Should().Be(GoTo);
+    }
+
+    [Fact]
+    public async Task PressKeys_AnotherApplicationComesToTheFrontOverTheDialogTheTargetOpened_TheErrorNamesTheFirstReceiver()
+    {
+        // Arrange - Ctrl+G opened Go To, then Calculator took the foreground while "4" was sent
+        _inFront = Document;
+        OnKey('G', GoTo);
+        OnKey('4', Calculator);
+
+        // Act
+        var result = await CreateSut().PressKeysAsync(KeyList.Of("ctrl+g 4 2"), 1, 0, 0, To(Document));
+
+        // Assert - receivingWindow is the window the last key went to; the rule is about the window the call started in
+        result.ErrorCode.Should().Be(InputErrorCode.TargetLostFocus);
+        result.KeysSent.Should().Be(2);
+        result.ReceivingWindow!.Handle.Should().Be(GoTo);
+        result.ForegroundAfter!.Handle.Should().Be(Calculator);
+        result.Error.Should().Be(
+            "Sending stopped after 2 of 3 keys, which went to 'Go To' (winword). The foreground window changed: 'Calculator' " +
+            $"(CalculatorApp, handle {Calculator}) is in front now, not 'Report - Word' (winword, handle {Document}) or a window " +
+            "it owns. Nothing more was sent. Check which window you mean, then send what is left in a new call with its " +
+            "windowHandle.");
+    }
+
+    [Fact]
+    public async Task PressKeys_TheDialogTheTargetOpenedClosesOnEsc_AndTheKeysWentToItFirst_StillStops()
+    {
+        // Arrange - Go To was in front when the call started, so it is the first receiver: the document behind it is not
+        _inFront = GoTo;
+        OnKey(VkEscape, Document);
+
+        // Act
+        var result = await CreateSut().PressKeysAsync(KeyList.Of("4 2 esc x"), 1, 0, 0, To(Document));
+
+        // Assert
+        result.ErrorCode.Should().Be(InputErrorCode.TargetLostFocus);
+        result.KeysSent.Should().Be(3);
+        KeysPressed().Should().NotContain((ushort)'X');
+        result.Error.Should().Contain("is in front now, not 'Go To'");
+    }
+
+    #endregion
+
+    #region A modifier read right after a chord
+
+    // Every press is a batch of its own (roadmap M7.14), so the modifier keys are read between two presses, right after the
+    // chord before: the key-up of its own modifier may not show in the key state yet.
+
+    [Fact]
+    public async Task PressKeys_TheModifierOfTheChordBeforeStillReadsAsDown_IsReadAgain_AndTheCallGoesOn()
+    {
+        // Arrange - Ctrl reads as down for a moment after Ctrl+A, then the key state follows
+        _inFront = Document;
+        _input.AfterSend = _ =>
+        {
+            if (_input.Batches.Count == 1)
+            {
+                _input.Press(VkLControl);
+                _closesAfter = InputSimulationService.ModifierSettlePoll;
+                _pending = () => _input.Lift(VkLControl);
+            }
+        };
+
+        // Act
+        var result = await CreateSut().PressKeysAsync(KeyList.Of("ctrl+a ctrl+b"), 1, 0, 0, To(Document));
+
+        // Assert - one more read, 10 ms later
+        result.Success.Should().BeTrue(result.Error);
+        result.ErrorCode.Should().Be(InputErrorCode.None);
+        result.KeysSent.Should().Be(2);
+        result.HeldModifiers.Should().BeNullOrEmpty();
+        KeysPressed().Should().Contain((ushort)'B');
+        _delays.Should().Equal(InputSimulationService.ModifierSettlePoll);
+        VerifyNothingIsDown();
+    }
+
+    [Fact]
+    public async Task PressKeys_TheUserHoldsAModifierAfterTheFirstPress_IsModifiersHeld_AfterTheBoundedReads()
+    {
+        // Arrange - the user's own Ctrl: it stays down
+        _inFront = Document;
+        _input.AfterSend = _ => _input.Press(VkLControl);
+
+        // Act
+        var result = await CreateSut().PressKeysAsync(KeyList.Of("ctrl+a ctrl+b"), 1, 0, 0, To(Document));
+
+        // Assert - refused as before, with the keys sent so far
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be(InputErrorCode.ModifiersHeld);
+        result.KeysSent.Should().Be(1);
+        result.HeldModifiers.Should().ContainSingle();
+        result.Error.Should().StartWith("Sending stopped after 1 of 2 keys, which went to 'Report - Word'");
+        KeysPressed().Should().NotContain((ushort)'B');
+        _input.Batches.Should().HaveCount(1);
+        TimeSpan.FromMilliseconds(_delays.Sum(d => d.TotalMilliseconds)).Should().Be(InputSimulationService.ModifierSettleWait);
+        _delays.Should().OnlyContain(d => d == InputSimulationService.ModifierSettlePoll);
+        _session.ServerHeld.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task PressKeys_ChordsOneAfterTheOther_NoModifierReadsAsDown_WaitsForNothing()
+    {
+        // Arrange
+        _inFront = Document;
+
+        // Act
+        var result = await CreateSut().PressKeysAsync(KeyList.Of("ctrl+a ctrl+b ctrl+shift+t"), 1, 0, 0, To(Document));
+
+        // Assert - the usual case costs nothing
+        result.Success.Should().BeTrue(result.Error);
+        result.KeysSent.Should().Be(3);
+        _delays.Should().BeEmpty();
+        _clock.GetTimestamp().Should().Be(0);
+    }
+
+    [Fact]
+    public async Task PressKeys_AModifierHeldBeforeTheFirstPress_IsRefusedAtOnce_WithoutTheReads()
+    {
+        // Arrange - before the first batch nothing of the call's own can be down
+        _inFront = Document;
+        _input.Press(VkLControl);
+
+        // Act
+        var result = await CreateSut().PressKeysAsync(KeyList.Of("ctrl+a ctrl+b"), 1, 0, 0, To(Document));
+
+        // Assert
+        result.ErrorCode.Should().Be(InputErrorCode.ModifiersHeld);
+        result.Error.Should().NotStartWith("Sending stopped");
+        _input.Batches.Should().BeEmpty();
+        _delays.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SendKeys_TheModifierOfTheChordBeforeStillReadsAsDown_IsReadAgain_AndTheCallGoesOn()
+    {
+        // Arrange - send_keys has a batch boundary after a key that can close a dialog: Ctrl+Enter in Find and Replace
+        _inFront = FindBox;
+        _input.AfterSend = _ =>
+        {
+            if (_input.Batches.Count == 1)
+            {
+                _input.Press(VkLControl);
+                _closesAfter = InputSimulationService.ModifierSettlePoll;
+                _pending = () => _input.Lift(VkLControl);
+            }
+        };
+
+        // Act
+        var result = await CreateSut().SendKeysAsync("^{ENTER}a", To(Document), false, 0, CancellationToken.None);
+
+        // Assert
+        result.Success.Should().BeTrue(result.Error);
+        result.KeysSent.Should().Be(2);
+        KeysPressed().Should().Contain((ushort)'A');
     }
 
     #endregion

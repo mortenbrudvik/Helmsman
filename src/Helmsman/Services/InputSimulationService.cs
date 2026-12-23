@@ -140,12 +140,16 @@ public partial class InputSimulationService : IInputSimulationService
     /// </summary>
     public static readonly TimeSpan ReceiverCloseWaitBudget = TimeSpan.FromSeconds(3);
 
-    /// <summary>The clock <see cref="ReceiverCloseWait"/> is measured on; the system clock by default.</summary>
+    /// <summary>
+    /// The clock <see cref="ReceiverCloseWait"/> and <see cref="ModifierSettleWait"/> are measured on; the system clock by
+    /// default.
+    /// </summary>
     public TimeProvider Clock { get; init; } = TimeProvider.System;
 
     /// <summary>
-    /// How a keyboard call waits: between the reads of the window in front while <see cref="ReceiverCloseWait"/> runs, and
-    /// for its own delays between keys (delayMs, delayBetweenMs, holdMs). A timer on <see cref="Clock"/> by default. Tests
+    /// How a keyboard call waits: between the reads of the window in front while <see cref="ReceiverCloseWait"/> runs,
+    /// between the reads of the modifier keys while <see cref="ModifierSettleWait"/> runs, and for its own delays between
+    /// keys (delayMs, delayBetweenMs, holdMs). A timer on <see cref="Clock"/> by default. Tests
     /// pass one that does not sleep.
     /// </summary>
     public Func<TimeSpan, CancellationToken, Task>? Delay { get; init; }
@@ -205,6 +209,40 @@ public partial class InputSimulationService : IInputSimulationService
         }
 
         return elapsed;
+    }
+
+    /// <summary>
+    /// How long a keyboard call reads the modifier keys again, at most, when one is down right before a batch after the
+    /// first: the batch before it was sent a moment ago, and the key-up of its own modifier (the Ctrl of Ctrl+A) may not
+    /// show in the key state yet, as with a keyboard hook installed that Windows runs first. A modifier that is still down
+    /// after this is the user's, and the call stops with ModifiersHeld. Nothing is waited when the first read finds no
+    /// modifier down, and never before the first batch.
+    /// </summary>
+    public static readonly TimeSpan ModifierSettleWait = TimeSpan.FromMilliseconds(30);
+
+    /// <summary>How often the modifier keys are read again while <see cref="ModifierSettleWait"/> runs.</summary>
+    public static readonly TimeSpan ModifierSettlePoll = TimeSpan.FromMilliseconds(10);
+
+    /// <summary>
+    /// The modifier keys still down before a batch after the first, when a first read found <paramref name="down"/>: reads
+    /// them again every <see cref="ModifierSettlePoll"/> until none is down, for <see cref="ModifierSettleWait"/> at most.
+    /// Null as soon as a read finds none, else what the last read found.
+    /// </summary>
+    private async Task<(IReadOnlyList<string> Names, string Error)?> ModifiersStillDownAsync(
+        (IReadOnlyList<string> Names, string Error) down, string action, CancellationToken token)
+    {
+        (IReadOnlyList<string> Names, string Error)? still = down;
+        var elapsed = TimeSpan.Zero;
+        var start = Clock.GetTimestamp();
+        while (still != null && elapsed < ModifierSettleWait)
+        {
+            var left = ModifierSettleWait - elapsed;
+            await WaitAsync(left < ModifierSettlePoll ? left : ModifierSettlePoll, token).ConfigureAwait(false);
+            elapsed = Clock.GetElapsedTime(start);
+            still = ModifiersDownNow(action, ignoreServerHeld: true);
+        }
+
+        return still;
     }
 
     /// <summary>
@@ -1335,8 +1373,16 @@ public partial class InputSimulationService : IInputSimulationService
 
                         // Again right before the keys: a modifier the user pressed while the guard activated the target would
                         // turn them into shortcuts, and the keys' own modifier key-ups would release it. A modifier an earlier
-                        // batch of these keys holds down ({SHIFT down}) is the server's own.
-                        if (ModifiersDownNow("sent", ignoreServerHeld: b > 0) is { } downNow)
+                        // batch of these keys holds down ({SHIFT down}) is the server's own. After the first batch, a modifier
+                        // that reads as down can be the one the batch before it just released: it is read again for a short
+                        // time before the call takes it for the user's. A first read with none down costs nothing more.
+                        var modifiersDown = ModifiersDownNow("sent", ignoreServerHeld: b > 0);
+                        if (b > 0 && modifiersDown is { } mayBeOwn)
+                        {
+                            modifiersDown = await ModifiersStillDownAsync(mayBeOwn, "sent", call.Token).ConfigureAwait(false);
+                        }
+
+                        if (modifiersDown is { } downNow)
                         {
                             return held.Apply(Finish(report.ApplyTo(new SendKeysResult(false, keys,
                                 b == 0 ? downNow.Error : $"{KeysSentSoFar(keysSent, total, approved)} {downNow.Error}", InputErrorCode.ModifiersHeld)

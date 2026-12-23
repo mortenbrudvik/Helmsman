@@ -44,7 +44,7 @@ public enum KeyboardInputKind
 /// thread or its GUI state is gone) fails closed with MouseInUse too.</item>
 /// </list>
 /// The later batches of a keyboard call stay with the window that received its first batch and the windows that
-/// window owns (roadmap M7.14): when it closes and the window behind it comes to the front, the call stops
+/// window owns (roadmap M7.14; a dialog it opens, and back to it when that dialog closes): when it closes and the window behind it comes to the front, the call stops
 /// (TargetLostFocus), also when that window is the target, since keys written for a dialog are not keys for the
 /// window behind it. The re-checks before later batches are cheap while the receiving window stays the same.
 /// </summary>
@@ -67,12 +67,14 @@ public interface IInputTargetGuard
     InputGuardResult CheckKeyboard(InputTarget target, KeyboardInputKind kind, IReadOnlyList<InputEvent>? keys);
 
     /// <summary>
-    /// Checks again right before every batch of the same call. Allowed while the foreground window is the one
-    /// <paramref name="approved"/> named, or a window of the anchor that the window <paramref name="approved"/> named
-    /// owns (a modeless dialog it opened) and that passes the window checks. A modal dialog that opened over the anchor
-    /// or over the window that got the keys is BlockedByModal; any other window is TargetLostFocus, the window behind a
-    /// dialog that got the keys and then closed included, also when that window is the target (roadmap M7.14): the result
-    /// names one receiving window, so the keys after the change are not sent on to another. Reads only.
+    /// Checks again right before every batch of the same call. Allowed while the foreground window is the one the call's
+    /// first batch went to (<see cref="InputGuardResult.FirstReceivingWindow"/>), or a window of the anchor that this first
+    /// window owns (a modeless dialog it opened, and a dialog of that dialog) and that passes the window checks. A modal
+    /// dialog that opened over the anchor or over the window that got the keys is BlockedByModal; any other window is
+    /// TargetLostFocus, the window behind a dialog that got the first keys and then closed included, also when that
+    /// window is the target (roadmap M7.14): the keys after the change were not written for it. The first window decides,
+    /// not the one the last re-check saw, so a call ends the same way whether or not a re-check saw a dialog that opened
+    /// and closed meanwhile. Reads only.
     /// </summary>
     InputGuardResult RecheckKeyboard(InputGuardResult approved);
 
@@ -209,6 +211,14 @@ public sealed record InputGuardResult
     /// unowned window, which gets no such wait.
     /// </summary>
     public bool ReceivingIsOwned { get; init; }
+
+    /// <summary>
+    /// Keyboard input only: the window the call's first batch went to, set by the first check and kept by every re-check
+    /// of the call, also when <see cref="Receiving"/> has moved on to a dialog that window opened (roadmap M7.14). The
+    /// later batches stay with this window and the windows it owns. Null means <see cref="ReceivingWindow"/>: a result
+    /// that no re-check has passed on yet.
+    /// </summary>
+    public WindowSummary? FirstReceivingWindow { get; init; }
 
     /// <summary>The input may be sent to <paramref name="receiving"/>.</summary>
     public static InputGuardResult Allow(InputTarget target, nint receiving, WindowSummary? receivingWindow, nint anchor) =>

@@ -39,6 +39,12 @@ public sealed class FakeInputWrapper : INativeInputWrapper
     /// <summary>Runs before each batch is inserted, on the sending thread (to block it, or to pause meanwhile).</summary>
     public Action<IReadOnlyList<InputEvent>>? BeforeSend { get; set; }
 
+    /// <summary>
+    /// Runs after each batch is inserted and the key state follows it, on the sending thread (to put a key back down, as
+    /// when the key state lags behind the batch's key-up).
+    /// </summary>
+    public Action<IReadOnlyList<InputEvent>>? AfterSend { get; set; }
+
     /// <summary>Every batch passed to SendInput, inserted or not, in order.</summary>
     public IReadOnlyList<IReadOnlyList<InputEvent>> Batches
     {
@@ -139,6 +145,7 @@ public sealed class FakeInputWrapper : INativeInputWrapper
             }
         }
 
+        AfterSend?.Invoke(events);
         return (uint)inserted;
     }
 
