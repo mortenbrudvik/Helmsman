@@ -90,7 +90,7 @@ public sealed class HostTargetConfirmation : IHostTargetConfirmation
         _answerTimeout = answerTimeout ?? UserConfirmation.DefaultAnswerTimeout;
     }
 
-    /// <summary>The label of the question's checkbox.</summary>
+    /// <summary>The label of the question's yes field.</summary>
     public const string Title = "Allow input to the agent's own window";
 
     /// <summary>
@@ -98,8 +98,10 @@ public sealed class HostTargetConfirmation : IHostTargetConfirmation
     /// and not while input is paused (the input service then refuses the call with PausedByUser, and the user is not asked
     /// about input that would not be sent). Called before the input gate, as the other questions are, so a user who takes
     /// minutes to answer holds up no other call, and the pause hotkey and resume_input work meanwhile. Fails closed: a client
-    /// that cannot ask is ConfirmationRequired (no argument stands in for the user), and anything but a ticked yes in time,
-    /// including a client that fails to ask, is ConfirmationDeclined. Nothing is remembered: every call asks again.
+    /// that cannot ask is ConfirmationRequired (no argument stands in for the user), and anything but an accepted question
+    /// with its yes field set to yes in time (<see cref="UserConfirmation.AskWithYesFieldAsync"/>: the agent would act on
+    /// itself, so Accept alone is not enough here), including a client that fails to ask, is ConfirmationDeclined. Nothing is
+    /// remembered: every call asks again.
     /// </summary>
     public async Task<HostConfirmation> ConfirmAsync(McpServer? server, IReadOnlyList<InputTarget> targets, HostInput input,
         CancellationToken cancellationToken)
@@ -167,7 +169,7 @@ public sealed class HostTargetConfirmation : IHostTargetConfirmation
                 "this step themselves.");
         }
 
-        var answer = await UserConfirmation.AskAsync(server!, Question(windows, input, content), Title, _answerTimeout, cancellationToken)
+        var answer = await UserConfirmation.AskWithYesFieldAsync(server!, Question(windows, input, content), Title, _answerTimeout, cancellationToken)
             .ConfigureAwait(false);
         if (!answer.Confirmed)
         {

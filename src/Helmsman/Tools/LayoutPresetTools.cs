@@ -190,8 +190,8 @@ public class LayoutPresetTools
                 }
                 else
                 {
-                    var answer = await UserConfirmation.AskAsync(server!, LaunchQuestion(preset), "Let the layout start programs",
-                        _answerTimeout, cancellationToken).ConfigureAwait(false);
+                    var answer = await UserConfirmation.AskAsync(server!, LaunchQuestion(preset), _answerTimeout, cancellationToken)
+                        .ConfigureAwait(false);
                     if (answer.Confirmed)
                         _layoutService.ConfirmLaunches(preset);
                     else

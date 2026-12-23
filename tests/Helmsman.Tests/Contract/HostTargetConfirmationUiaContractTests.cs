@@ -8,7 +8,7 @@ namespace Helmsman.Tests.Contract;
 /// <summary>
 /// Contract: element_action, respond_to_dialog and file_dialog take allowHostTarget too, and the input guard lifts the host
 /// rule for them only with the user's yes, so they ask the user as the input tools do (HostTargetConfirmationContractTests):
-/// once, outside the input gate, and nothing is done without a ticked yes. The server is served as it registers its tools,
+/// once, outside the input gate, and nothing is done unless the user accepts with the yes field set to yes. The server is served as it registers its tools,
 /// with the services mocked (ContractServices) and the input guard's host check a mock, so nothing is acted on.
 /// </summary>
 public sealed class HostTargetConfirmationUiaContractTests : IDisposable

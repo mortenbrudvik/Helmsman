@@ -9,7 +9,7 @@ namespace Helmsman.Tests.Contract;
 /// <summary>
 /// Contract: get_clipboard and set_clipboard over MCP (roadmap M2.16), with the real ClipboardTools and ClipboardService
 /// over a fake clipboard. Reading the user's own clipboard is the user's decision, never the model's: the server asks the
-/// user when the client can ask (elicitation), returns the content only after a ticked yes, and only the content that was
+/// user when the client can ask (elicitation), returns the content only after the user's Accept (the question has no field, M7.16), and only the content that was
 /// there when they were asked; HELMSMAN_ALLOW_USER_CLIPBOARD skips the question. No argument the model sets can do either.
 /// </summary>
 public sealed class ClipboardToolContractTests
@@ -66,7 +66,7 @@ public sealed class ClipboardToolContractTests
     {
         // Arrange
         _clipboard.UserCopies("a shared link");
-        await using var server = await StartAsync(_ => Answer("accept", confirm: true), revision: revision);
+        await using var server = await StartAsync(_ => Answer("accept"), revision: revision);
 
         // Act
         var result = await server.CallToolAsync("get_clipboard", new Dictionary<string, object?>());
@@ -80,13 +80,12 @@ public sealed class ClipboardToolContractTests
     }
 
     [Theory]
-    [InlineData("decline", null)]
-    [InlineData("cancel", null)]
-    [InlineData("accept", false)]
-    public async Task TheUsersClipboard_WithoutTheUsersYes_IsConfirmationDeclined_AndNothingIsRead(string action, bool? confirm)
+    [InlineData("decline")]
+    [InlineData("cancel")]
+    public async Task TheUsersClipboard_WithoutTheUsersYes_IsConfirmationDeclined_AndNothingIsRead(string action)
     {
         _clipboard.UserCopies("hunter2");
-        await using var server = await StartAsync(_ => Answer(action, confirm));
+        await using var server = await StartAsync(_ => Answer(action));
 
         var result = await server.CallToolAsync("get_clipboard", new Dictionary<string, object?>());
 
@@ -121,37 +120,30 @@ public sealed class ClipboardToolContractTests
         _questions.Should().HaveCount(2);
     }
 
-    [Fact]
-    public async Task AQuestionSubmittedWithTheBoxUnticked_IsNotAskedAgain_AndTheErrorDoesNotPromiseItIs()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    public async Task TheUsersAccept_IsTheYes_WhateverContentComesWithIt(bool? confirm)
     {
-        // Arrange - the user may have meant yes and only submitted. It is still a no, and it is recorded like any other
-        // no, so the error must not tell the agent to have the box ticked on a second call: that call asks nothing
-        _clipboard.UserCopies("hunter2");
-        await using var server = await StartAsync(_ => Answer("accept", confirm: false));
+        // Arrange - the question has no field to fill in (M7.16): Accept alone is the yes, also from a client that still
+        // sends the "confirm" value of the form the question had before
+        _clipboard.UserCopies("a shared link");
+        ElicitRequestParams.RequestSchema? form = null;
+        await using var server = await StartAsync(request =>
+        {
+            form = request.RequestedSchema;
+            return Answer("accept", confirm);
+        });
 
         // Act
-        var first = await server.CallToolAsync("get_clipboard", new Dictionary<string, object?>());
-        var again = await server.CallToolAsync("get_clipboard", new Dictionary<string, object?>());
+        var result = await server.CallToolAsync("get_clipboard", new Dictionary<string, object?>());
 
-        // Assert - what the user did, that this content is not asked about again, and what does work
-        first.IsError.Should().BeTrue();
-        Payload(first).GetProperty("errorCode").GetString().Should().Be(nameof(ClipboardErrorCode.ConfirmationDeclined));
-        Payload(first).GetProperty("error").GetString().Should()
-            .StartWith("The user did not confirm: the question was submitted with 'Let the agent read the clipboard' unticked, " +
-                       "which counts as no. Nothing was read from the clipboard, and the user is not asked again about what is on it now.")
-            .And.Contain("they must copy it again (then they can be asked anew) or paste the text themselves")
-            .And.NotContain("tick it before they submit");
-
-        again.IsError.Should().BeTrue();
-        Payload(again).GetProperty("errorCode").GetString().Should().Be(nameof(ClipboardErrorCode.ConfirmationDeclined));
-        Payload(again).GetProperty("error").GetString().Should().Contain("not asked again");
-        _questions.Should().ContainSingle("the second call is refused without a question");
-        _clipboard.Reads.Should().Be(0);
-
-        // A new copy is new content: the user is asked anew, as the error says
-        _clipboard.UserCopies("hunter2");
-        await server.CallToolAsync("get_clipboard", new Dictionary<string, object?>());
-        _questions.Should().HaveCount(2);
+        // Assert
+        result.IsError.Should().NotBe(true, Payload(result).ToString());
+        Payload(result).GetProperty("text").GetString().Should().Be("a shared link");
+        form!.Properties.Should().BeEmpty();
+        (form.Required ?? []).Should().BeEmpty();
+        _questions.Should().ContainSingle().Which.Should().EndWith("\n\nAccept to allow it. Decline to stop it.");
     }
 
     [Theory]
@@ -207,7 +199,7 @@ public sealed class ClipboardToolContractTests
         second.IsError.Should().BeTrue();
         Payload(second).GetProperty("errorCode").GetString().Should().Be(nameof(ClipboardErrorCode.ConfirmationDeclined));
         Payload(second).GetProperty("error").GetString().Should().Contain("already waiting");
-        answer.SetResult(Answer("accept", confirm: true));
+        answer.SetResult(Answer("accept"));
         Payload(await first).GetProperty("text").GetString().Should().Be("a shared link");
         _questions.Should().ContainSingle();
 
@@ -224,7 +216,7 @@ public sealed class ClipboardToolContractTests
         // The agent meant its own copy: the user's clipboard is not asked about
         _clipboard.UserCopies("hunter2");
         _origin.InputSent(_origin.BeforeInput(SendKeysParser.Parse("^c"), 2001)!);
-        await using var server = await StartAsync(_ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(_ => Answer("accept"));
 
         var result = await server.CallToolAsync("get_clipboard", new Dictionary<string, object?>());
 
@@ -242,7 +234,7 @@ public sealed class ClipboardToolContractTests
         await using var server = await StartAsync(_ =>
         {
             _clipboard.UserCopies("hunter2");
-            return Answer("accept", confirm: true);
+            return Answer("accept");
         });
 
         // Act
@@ -271,7 +263,7 @@ public sealed class ClipboardToolContractTests
     public async Task WithTheUsersSetting_TheirClipboardIsReadWithoutAQuestion()
     {
         _clipboard.UserCopies("a shared link");
-        await using var server = await StartAsync(_ => Answer("accept", confirm: true), allowUserClipboard: true);
+        await using var server = await StartAsync(_ => Answer("accept"), allowUserClipboard: true);
 
         var result = await server.CallToolAsync("get_clipboard", new Dictionary<string, object?>());
 
@@ -297,7 +289,7 @@ public sealed class ClipboardToolContractTests
     public async Task PrivateContent_IsNotReturned_EvenAfterTheUsersYes()
     {
         _clipboard.UserCopies("hunter2", ClipboardPrivacyMarkers.ExcludeFromMonitorProcessing);
-        await using var server = await StartAsync(_ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(_ => Answer("accept"));
 
         var result = await server.CallToolAsync("get_clipboard", new Dictionary<string, object?>());
 

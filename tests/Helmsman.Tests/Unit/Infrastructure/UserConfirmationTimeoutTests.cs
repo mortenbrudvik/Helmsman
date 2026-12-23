@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -55,11 +54,7 @@ public class UserConfirmationTimeoutTests
                 ElicitationHandler = async (_, token) =>
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(1_500), token);
-                    return new ElicitResult
-                    {
-                        Action = "accept",
-                        Content = new Dictionary<string, JsonElement> { [UserConfirmation.ConfirmField] = JsonSerializer.SerializeToElement(true) }
-                    };
+                    return new ElicitResult { Action = "accept" };
                 }
             }
         };
@@ -76,7 +71,7 @@ public class UserConfirmationTimeoutTests
 
     private static async Task<string> AskAsync(McpServer server, CancellationToken cancellationToken)
     {
-        var answer = await UserConfirmation.AskAsync(server, "Allow it?", "Allow", TimeSpan.FromMilliseconds(200), cancellationToken);
+        var answer = await UserConfirmation.AskAsync(server, "Allow it?", TimeSpan.FromMilliseconds(200), cancellationToken);
         return answer.Confirmed ? "confirmed" : answer.Reason!;
     }
 }

@@ -126,7 +126,7 @@ public partial class BrowserReadingTools
         {
             // Asked before the input gate is taken: a user who takes minutes to answer must not hold up every input call
             var answer = await UserConfirmation.AskAsync(
-                server!, CloseDebugBrowserQuestion(target), "Close the debug browser", _answerTimeout, cancellationToken).ConfigureAwait(false);
+                server!, CloseDebugBrowserQuestion(target), _answerTimeout, cancellationToken).ConfigureAwait(false);
             if (!answer.Confirmed)
             {
                 return ToDto(new DebugBrowserCloseResult(false, target.ProcessId,

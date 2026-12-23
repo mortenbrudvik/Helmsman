@@ -404,15 +404,18 @@ public sealed class InputControlToolContractTests : IDisposable
         field.Default.Should().BeFalse();
         _question.RequestedSchema.Required.Should().Equal(InputControlTools.ResumeField);
 
-        // and what the box means, since it starts unticked (M7.15)
+        // and what the field means, since it starts at no (M7.15), in words that fit a checkbox and a yes/no line (M7.16)
         field.Title.Should().Be("Resume input");
+        field.Description.Should().Be(
+            "Set to yes to let the agent send keyboard and mouse input again; leave it at no or decline to keep input paused");
         _question.Message.Should().EndWith(
-            "\n\nTo resume, tick 'Resume input' and submit. Submitting with it unticked, or declining, leaves input paused.");
+            "\n\nTo resume, set 'Resume input' to yes before you accept (a checkbox: tick it; in Claude Code: press Space on it). " +
+            "Accepting with it left at no, or declining, leaves input paused.");
     }
 
     [Theory]
-    [InlineData("accept", false, "did not confirm the resume: the question was submitted with 'Resume input' unticked, which counts as no. If they meant yes, they must tick it before they submit.")] // the form was submitted, but the box was not ticked
-    [InlineData("accept", null, "did not confirm the resume: the question was submitted with 'Resume input' unticked")]
+    [InlineData("accept", false, "The user did not confirm the resume: the question was accepted with 'Resume input' left at no, which counts as no. If they meant yes, they must set it to yes before they accept.")] // Accept alone, with the field as it was shown
+    [InlineData("accept", null, "The user did not confirm the resume: the question was accepted with 'Resume input' left at no, which counts as no. If they meant yes, they must set it to yes before they accept.")] // Accept with no value at all
     [InlineData("decline", null, "The user declined the resume.")]
     [InlineData("cancel", null, "The user dismissed the resume.")]
     public async Task ResumeInput_TheUserDoesNotConfirm_StaysPaused_AndTheErrorSaysWhatTheyDid(string action, bool? resume, string reason)
@@ -427,7 +430,7 @@ public sealed class InputControlToolContractTests : IDisposable
         result.GetProperty("error").GetString().Should().Contain(reason).And.EndWith("Input stays paused; ask the user what to do.");
         if (action != "accept")
         {
-            result.GetProperty("error").GetString().Should().NotContain("unticked");
+            result.GetProperty("error").GetString().Should().NotContain("left at no");
         }
         _session.IsPaused.Should().BeTrue();
         _questions.Should().Be(1);

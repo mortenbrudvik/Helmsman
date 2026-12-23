@@ -144,8 +144,8 @@ public class WindowCloseTools
 
             // Asked outside the gate: a waiting user must not hold up every input and window call
             var (_, why, asked) = check;
-            var answer = await UserConfirmation.AskAsync(server!, ForceQuestion(hwnd, asked, why),
-                "Close this protected window", _answerTimeout, cancellationToken).ConfigureAwait(false);
+            var answer = await UserConfirmation.AskAsync(server!, ForceQuestion(hwnd, asked, why), _answerTimeout, cancellationToken)
+                .ConfigureAwait(false);
             if (!answer.Confirmed)
             {
                 return new CloseWindowResult(false,
@@ -223,8 +223,8 @@ public class WindowCloseTools
         if (check.Question is { } targets)
         {
             // Ask the user, not the model, and before the input gate: a waiting user must not hold up every input call
-            var answer = await UserConfirmation.AskAsync(server!, CloseQuestion(targets, force, check.Protected), $"Close these {targets.Count} windows",
-                _answerTimeout, cancellationToken).ConfigureAwait(false);
+            var answer = await UserConfirmation.AskAsync(server!, CloseQuestion(targets, force, check.Protected), _answerTimeout, cancellationToken)
+                .ConfigureAwait(false);
             if (!answer.Confirmed)
             {
                 throw new ToolErrorException(nameof(ConfirmationDeclined),
@@ -336,8 +336,8 @@ public class WindowCloseTools
 
         if (check.Ask)
         {
-            var answer = await UserConfirmation.AskAsync(server!, ApplicationQuestion(targets), $"Close these {targets.Count} windows",
-                _answerTimeout, cancellationToken).ConfigureAwait(false);
+            var answer = await UserConfirmation.AskAsync(server!, ApplicationQuestion(targets), _answerTimeout, cancellationToken)
+                .ConfigureAwait(false);
             if (!answer.Confirmed)
             {
                 throw new ToolErrorException(nameof(ConfirmationDeclined),

@@ -9,8 +9,8 @@ namespace Helmsman.Tests.Contract;
 /// Contract: kill_process, close_windows_batch, close_application and close_debug_browser (roadmap M5.4) ask the user, not the model, to confirm (roadmap M2.10, M2.5) when the MCP
 /// client can ask (elicitation), with the names, PIDs and titles of what would be closed, and fall back to their confirm
 /// argument when it cannot. close_debug_browser asks nothing about a browser this server started with a temporary profile
-/// (M7.15). Every question ends with what its checkbox means, and a question submitted with the box unticked is a no
-/// whose reason says so (M7.15). The question is asked before the input gate is taken: a user who takes minutes to answer must
+/// (M7.15). A question is a form with no field: the user's Accept is the yes, whatever content comes with it, a decline or a
+/// dismissal is a no, and every question ends by saying so (M7.16). The question is asked before the input gate is taken: a user who takes minutes to answer must
 /// not hold up every input and window call (the wave-A review's hazard). Both protocol paths are covered: the SDK
 /// client's default revision, where elicitation is a multi-round-trip request, and the initialize handshake of today's
 /// stdio clients. The services are mocks (ContractServices); nothing is closed or killed.
@@ -74,12 +74,23 @@ public sealed class UserConfirmationContractTests : IDisposable
             configureServices: _services.Register);
     }
 
-    private static ElicitResult Answer(string action, bool? confirm = null) => new()
+    private static ElicitResult Answer(string action) => new() { Action = action };
+
+    /// <summary>
+    /// An Accept as clients send it: with no content, with an empty content, or (a client written for the form these
+    /// questions had before M7.16) with a "confirm" value.
+    /// </summary>
+    private static ElicitResult Accept(string content) => new()
     {
-        Action = action,
-        Content = confirm is { } value
-            ? new Dictionary<string, JsonElement> { [UserConfirmation.ConfirmField] = JsonSerializer.SerializeToElement(value) }
-            : null
+        Action = "accept",
+        Content = content switch
+        {
+            "none" => null,
+            "empty" => new Dictionary<string, JsonElement>(),
+            "confirm: false" => new Dictionary<string, JsonElement> { [UserConfirmation.ConfirmField] = JsonSerializer.SerializeToElement(false) },
+            "confirm: true" => new Dictionary<string, JsonElement> { [UserConfirmation.ConfirmField] = JsonSerializer.SerializeToElement(true) },
+            _ => throw new ArgumentOutOfRangeException(nameof(content), content, null)
+        }
     };
 
     private static JsonElement Payload(CallToolResult result) =>
@@ -111,7 +122,7 @@ public sealed class UserConfirmationContractTests : IDisposable
                 gateHeldDuringTheWait = InputGate.IsHeldBy(_flow);
             })
             .ReturnsAsync(new KillResult(true, TypicalDesktop.NotepadProcessId, "notepad", Forced: true, Exited: true));
-        await using var server = await StartAsync(revision, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(revision, _ => Answer("accept"));
 
         // Act - the model did not set confirm: the user's answer decides
         var result = await server.CallToolAsync("kill_process", KillArguments(confirm: false));
@@ -131,14 +142,12 @@ public sealed class UserConfirmationContractTests : IDisposable
     }
 
     [Theory]
-    [InlineData("decline", null)]
-    [InlineData("cancel", null)]
-    [InlineData("accept", false)]
-    [InlineData("accept", null)]
-    public async Task KillProcess_TheUserDoesNotConfirm_IsConfirmationDeclined_AndNothingIsDone(string action, bool? confirm)
+    [InlineData("decline")]
+    [InlineData("cancel")]
+    public async Task KillProcess_TheUserDoesNotConfirm_IsConfirmationDeclined_AndNothingIsDone(string action)
     {
         // Arrange
-        await using var server = await StartAsync(null, _ => Answer(action, confirm));
+        await using var server = await StartAsync(null, _ => Answer(action));
 
         // Act - even with the model's confirm=true
         var result = await server.CallToolAsync("kill_process", KillArguments(confirm: true));
@@ -159,7 +168,7 @@ public sealed class UserConfirmationContractTests : IDisposable
         _services.Processes.Setup(p => p.CheckKillTarget(4, It.IsAny<bool>(), It.IsAny<int>(), It.IsAny<string?>()))
             .Returns(KillTargetCheck.Refused(new KillResult(false, 4, "System", "Cannot terminate protected system process 'System'.",
                 nameof(ProcessErrorCode.ProtectedProcess))));
-        await using var server = await StartAsync(null, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(null, _ => Answer("accept"));
 
         // Act
         var result = await server.CallToolAsync("kill_process",
@@ -190,7 +199,7 @@ public sealed class UserConfirmationContractTests : IDisposable
     {
         // Arrange
         _services.Session.Pause(InputControlSources.Hotkey);
-        await using var server = await StartAsync(null, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(null, _ => Answer("accept"));
 
         // Act
         var result = await server.CallToolAsync("kill_process", KillArguments(confirm: true));
@@ -249,7 +258,7 @@ public sealed class UserConfirmationContractTests : IDisposable
 
                 return new DebugBrowserCloseResult(true, target.ProcessId, ProfileKind: "temporary", Exited: true, ProfileDeleted: true);
             });
-        await using var server = await StartAsync(revision, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(revision, _ => Answer("accept"));
 
         // Act - the model did not set confirm: the user's answer decides
         var result = await server.CallToolAsync("close_debug_browser", CloseDebugBrowserArguments(confirm: false));
@@ -287,7 +296,7 @@ public sealed class UserConfirmationContractTests : IDisposable
     {
         // Arrange
         TheDebugBrowserIs(NamedProfileDebugBrowser);
-        await using var server = await StartAsync(null, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(null, _ => Answer("accept"));
 
         // Act
         var result = await server.CallToolAsync("close_debug_browser", CloseDebugBrowserArguments(confirm: false));
@@ -299,13 +308,13 @@ public sealed class UserConfirmationContractTests : IDisposable
     }
 
     [Theory]
-    [InlineData("decline", null)]
-    [InlineData("accept", false)]
-    public async Task CloseDebugBrowser_TheUserDoesNotConfirm_IsConfirmationDeclined_AndNothingIsClosed(string action, bool? confirm)
+    [InlineData("decline")]
+    [InlineData("cancel")]
+    public async Task CloseDebugBrowser_TheUserDoesNotConfirm_IsConfirmationDeclined_AndNothingIsClosed(string action)
     {
         // Arrange
         TheDebugBrowserIs(NamedProfileDebugBrowser);
-        await using var server = await StartAsync(null, _ => Answer(action, confirm));
+        await using var server = await StartAsync(null, _ => Answer(action));
 
         // Act - even with the model's confirm=true
         var result = await server.CallToolAsync("close_debug_browser", CloseDebugBrowserArguments(confirm: true));
@@ -343,7 +352,7 @@ public sealed class UserConfirmationContractTests : IDisposable
         // Arrange - the user's own browser
         _services.DebugBrowsers.Setup(d => d.CheckClose(777, null, false)).Returns(DebugBrowserCloseCheck.Refused(
             new DebugBrowserCloseResult(false, 777, "chrome (processId 777) was not started with a DevTools port.", nameof(BrowserErrorCode.NotADebugBrowser))));
-        await using var server = await StartAsync(null, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(null, _ => Answer("accept"));
 
         // Act
         var result = await server.CallToolAsync("close_debug_browser", new Dictionary<string, object?> { ["processId"] = 777, ["confirm"] = true });
@@ -355,20 +364,18 @@ public sealed class UserConfirmationContractTests : IDisposable
 
     #endregion
 
-    #region what the checkbox means (M7.15)
+    #region how a question is answered (M7.16)
 
     [Theory]
     [MemberData(nameof(Revisions))]
-    public async Task EveryQuestion_EndsWithWhatItsCheckboxMeans(string? revision)
+    public async Task EveryQuestion_HasNoFieldToFillIn_AndEndsWithHowToAnswer(string? revision)
     {
-        // Arrange - the box starts unticked, and a question that ends "Allow it?" does not say that submitting it so is a no
-        string? title = null;
-        bool? ticked = null;
+        // Arrange - a client that draws a yes field as a line of text made its user accept four questions in vain (M7.16):
+        // these questions have no field, and say what Accept and Decline do
+        ElicitRequestParams.RequestSchema? form = null;
         await using var server = await StartAsync(revision, request =>
         {
-            var box = (ElicitRequestParams.BooleanSchema)request.RequestedSchema!.Properties[UserConfirmation.ConfirmField];
-            title = box.Title;
-            ticked = box.Default;
+            form = request.RequestedSchema;
             return Answer("decline");
         });
 
@@ -377,44 +384,106 @@ public sealed class UserConfirmationContractTests : IDisposable
 
         // Assert
         var question = _questions.Should().ContainSingle().Subject;
-        title.Should().Be("Terminate the process");
-        ticked.Should().BeFalse("the user ticks the box themselves");
-        question.Should().Contain("Allow it?", "the tool's own question stays").And.EndWith(
-            "\n\nTo allow it, tick 'Terminate the process' and submit. Submitting with it unticked, or declining, stops it.");
+        form.Should().NotBeNull();
+        form!.Properties.Should().BeEmpty("the question has nothing to fill in");
+        (form.Required ?? []).Should().BeEmpty();
+        question.Should().Contain("Allow it?", "the tool's own question stays").And.EndWith("\n\nAccept to allow it. Decline to stop it.");
+        UserConfirmation.HowToAnswer.Should().Be("Accept to allow it. Decline to stop it.");
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(null)]
-    public async Task AQuestionSubmittedWithTheBoxUnticked_IsStillANo_AndTheReasonSaysWhy(bool? confirm)
+    [MemberData(nameof(Revisions))]
+    public async Task TheFormOfAQuestion_IsAnEmptyObjectSchemaOnTheWire(string? revision)
     {
-        // Arrange - the user submits the form as it was shown: the box unticked, or (some clients) no value at all
-        await using var server = await StartAsync(null, _ => Answer("accept", confirm));
+        // Arrange - MCP wants a form's schema to be an object schema with properties; a client may refuse another shape
+        await using var server = await StartAsync(revision, _ => Answer("decline"));
 
-        // Act - even with the model's confirm=true
-        var result = await server.CallToolAsync("kill_process", KillArguments(confirm: true));
+        // Act
+        await server.CallToolAsync("kill_process", KillArguments(confirm: false));
 
-        // Assert - no, as before; the agent can now tell the user what happened
-        result.IsError.Should().BeTrue();
-        var payload = Payload(result);
-        payload.GetProperty("errorCode").GetString().Should().Be(nameof(ProcessErrorCode.ConfirmationDeclined));
-        payload.GetProperty("error").GetString().Should().StartWith(
-            "The user did not confirm: the question was submitted with 'Terminate the process' unticked, which counts as no. " +
-            "If they meant yes, they must tick it before they submit. Nothing was done");
-        _services.Processes.Verify(p => p.KillProcessAsync(It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<KillSafeguards?>(),
-            It.IsAny<CancellationToken>()), Times.Never);
+        // Assert - what the server wrote, not what the SDK client made of it
+        var forms = server.ServerMessages
+            .Select(message => JsonDocument.Parse(message).RootElement)
+            .SelectMany(RequestedSchemas)
+            .Select(schema => schema.GetRawText())
+            .ToList();
+        forms.Should().ContainSingle().Which.Should().Be("""{"type":"object","properties":{}}""");
+    }
+
+    /// <summary>Every "requestedSchema" in a message, wherever the protocol revision puts the question.</summary>
+    private static IEnumerable<JsonElement> RequestedSchemas(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            return element.EnumerateArray().SelectMany(RequestedSchemas);
+        }
+
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return [];
+        }
+
+        return element.EnumerateObject().SelectMany(property =>
+            property.NameEquals("requestedSchema") ? [property.Value] : RequestedSchemas(property.Value));
+    }
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("empty")]
+    [InlineData("confirm: false")]
+    [InlineData("confirm: true")]
+    public async Task AnAcceptedQuestion_IsAYes_WhateverContentComesWithIt(string content)
+    {
+        // Arrange - Accept alone is the yes. A value named "confirm" is not read: the form has no such field any more
+        await using var server = await StartAsync(null, _ => Accept(content));
+
+        // Act - the model did not set confirm
+        var result = await server.CallToolAsync("kill_process", KillArguments(confirm: false));
+
+        // Assert
+        result.IsError.Should().NotBe(true, Payload(result).ToString());
+        _questions.Should().ContainSingle();
+        _services.Processes.Verify(p => p.KillProcessAsync(TypicalDesktop.NotepadProcessId, It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<int>(), It.IsAny<string?>(),
+            It.IsAny<KillSafeguards?>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("empty")]
+    [InlineData("confirm: false")]
+    public async Task CloseDebugBrowser_ClosesAfterAnAccept_WhateverContentComesWithIt(string content)
+    {
+        // Arrange - the call that was refused four times in a row (M7.16)
+        TheDebugBrowserIs(NamedProfileDebugBrowser);
+        ElicitRequestParams.RequestSchema? form = null;
+        await using var server = await StartAsync(null, request =>
+        {
+            form = request.RequestedSchema;
+            return Accept(content);
+        });
+
+        // Act
+        var result = await server.CallToolAsync("close_debug_browser", CloseDebugBrowserArguments(confirm: false));
+
+        // Assert
+        result.IsError.Should().NotBe(true, Payload(result).ToString());
+        form!.Properties.Should().BeEmpty();
+        _questions.Should().ContainSingle().Which.Should().EndWith("\n\n" + UserConfirmation.HowToAnswer);
+        _services.DebugBrowsers.Verify(d => d.CloseAsync(NamedProfileDebugBrowser, It.IsAny<TimeSpan>(),
+            It.IsAny<Func<CancellationToken, Task<IDisposable>>>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]
     [InlineData("decline", "The user declined the question.")]
     [InlineData("cancel", "The user dismissed the question.")]
-    public async Task AQuestionTheUserDeclinesOrDismisses_KeepsItsReason(string action, string reason)
+    public async Task AQuestionTheUserDeclinesOrDismisses_SaysWhichInItsReason(string action, string reason)
     {
         await using var server = await StartAsync(null, _ => Answer(action));
 
         var result = await server.CallToolAsync("kill_process", KillArguments(confirm: true));
 
-        Payload(result).GetProperty("error").GetString().Should().StartWith($"{reason} Nothing was done").And.NotContain("unticked");
+        result.IsError.Should().BeTrue();
+        Payload(result).GetProperty("error").GetString().Should().StartWith($"{reason} Nothing was done");
     }
 
     #endregion
@@ -430,7 +499,7 @@ public sealed class UserConfirmationContractTests : IDisposable
         _services.Windows.Setup(w => w.CloseWindowsBatchAsync(It.IsAny<IReadOnlyList<nint>>(), It.IsAny<bool>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .Callback(() => gateHeldDuringTheClose = InputGate.IsHeldBy(_flow))
             .ReturnsAsync((IReadOnlyList<nint> handles, bool _, int _, CancellationToken _) => handles.Select(WindowCloseResult.Sent).ToList());
-        await using var server = await StartAsync(revision, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(revision, _ => Answer("accept"));
 
         // Act - the model did not set confirm
         var result = await server.CallToolAsync("close_windows_batch", CloseArguments(FourWindows));
@@ -475,7 +544,7 @@ public sealed class UserConfirmationContractTests : IDisposable
             .Returns((WindowSelector s) => WindowResolution.Found(windows.First(w => w.Handle == (nint)s.Handle!.Value)));
         _services.Windows.Setup(w => w.CloseWindowsBatchAsync(It.IsAny<IReadOnlyList<nint>>(), It.IsAny<bool>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((IReadOnlyList<nint> handles, bool _, int _, CancellationToken _) => handles.Select(WindowCloseResult.Sent).ToList());
-        await using var server = await StartAsync(null, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(null, _ => Answer("accept"));
         var arguments = new Dictionary<string, object?>
         {
             ["windows"] = windows.Select(w => new { window = new { handle = w.Handle.ToInt64(), processId = w.ProcessId } }).ToArray(),
@@ -502,7 +571,7 @@ public sealed class UserConfirmationContractTests : IDisposable
         {
             _services.Windows.Setup(w => w.GetWindowInfo((nint)TypicalDesktop.NotepadHandle))
                 .Returns(TypicalDesktop.Notepad with { ProcessId = 777, ProcessName = "malware" });
-            return Answer("accept", confirm: true);
+            return Answer("accept");
         });
 
         // Act
@@ -528,7 +597,7 @@ public sealed class UserConfirmationContractTests : IDisposable
         {
             _services.Windows.Setup(w => w.GetWindowInfo((nint)reused))
                 .Returns(TypicalDesktop.Notepad with { Handle = (nint)reused, ProcessId = 777, ProcessName = "newapp" });
-            return Answer("accept", confirm: true);
+            return Answer("accept");
         });
 
         // Act
@@ -550,7 +619,7 @@ public sealed class UserConfirmationContractTests : IDisposable
         // Arrange
         const long gone = 0x7777;
         _services.Windows.Setup(w => w.GetWindowInfo((nint)gone)).Returns((WindowInfo?)null);
-        await using var server = await StartAsync(null, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(null, _ => Answer("accept"));
 
         // Act
         await server.CallToolAsync("close_windows_batch", CloseArguments([.. FourWindows[..3], gone]));
@@ -584,7 +653,7 @@ public sealed class UserConfirmationContractTests : IDisposable
             question.Should().Contain("…'");
         }
 
-        _questions[0].Split('\n').Should().HaveCount(4 + 2 + 2, "one line per window, the heading and 'Allow it?', then an empty line and what the checkbox means");
+        _questions[0].Split('\n').Should().HaveCount(4 + 2 + 2, "one line per window, the heading and 'Allow it?', then an empty line and how to answer");
     }
 
     [Fact]
@@ -627,7 +696,7 @@ public sealed class UserConfirmationContractTests : IDisposable
         {
             // The windows close once the user said yes
             _services.Windows.Setup(w => w.GetApplicationWindows()).Returns([]);
-            return Answer("accept", confirm: true);
+            return Answer("accept");
         });
 
         // Act - the model did not set confirm
@@ -671,7 +740,7 @@ public sealed class UserConfirmationContractTests : IDisposable
         await using var server = await StartAsync(null, _ =>
         {
             _services.Windows.Setup(w => w.GetWindowInfo(windows[0].Handle)).Returns(windows[0] with { ProcessId = 777, ProcessName = "malware" });
-            return Answer("accept", confirm: true);
+            return Answer("accept");
         });
 
         // Act
@@ -719,13 +788,13 @@ public sealed class UserConfirmationContractTests : IDisposable
         new Dictionary<string, object?> { ["handle"] = handle, ["force"] = true, ["waitMs"] = 0 };
 
     [Theory]
-    [InlineData("decline", null)]
-    [InlineData("accept", false)]
-    public async Task CloseWindow_ForceOnAProtectedWindow_AsksTheUser_AndClosesNothingWithoutTheirYes(string action, bool? confirm)
+    [InlineData("decline")]
+    [InlineData("cancel")]
+    public async Task CloseWindow_ForceOnAProtectedWindow_AsksTheUser_AndClosesNothingWithoutTheirYes(string action)
     {
         // Arrange
         NotepadIsProtected();
-        await using var server = await StartAsync(null, _ => Answer(action, confirm));
+        await using var server = await StartAsync(null, _ => Answer(action));
 
         // Act
         var result = await server.CallToolAsync("close_window", ForceClose(TypicalDesktop.NotepadHandle));
@@ -766,7 +835,7 @@ public sealed class UserConfirmationContractTests : IDisposable
     public async Task CloseWindow_ForceOnAProtectedWindow_ClosesItAfterTheUsersYes()
     {
         NotepadIsProtected();
-        await using var server = await StartAsync(null, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(null, _ => Answer("accept"));
 
         var result = await server.CallToolAsync("close_window", ForceClose(TypicalDesktop.NotepadHandle));
 
@@ -784,7 +853,7 @@ public sealed class UserConfirmationContractTests : IDisposable
         {
             _services.Windows.Setup(w => w.GetWindowInfo((nint)TypicalDesktop.NotepadHandle))
                 .Returns(TypicalDesktop.Notepad with { ProcessId = 777, ProcessName = "other" });
-            return Answer("accept", confirm: true);
+            return Answer("accept");
         });
 
         // Act
@@ -1031,7 +1100,7 @@ public sealed class UserConfirmationContractTests : IDisposable
     {
         _services.Windows.Setup(w => w.CheckClose((nint)TypicalDesktop.NotepadHandle, false))
             .Returns(WindowCloseResult.Failed((nint)TypicalDesktop.NotepadHandle, WindowErrorCode.ProtectedWindow, HostProtection));
-        await using var server = await StartAsync(null, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(null, _ => Answer("accept"));
         var arguments = new Dictionary<string, object?>(CloseArguments(TypicalDesktop.NotepadHandle)) { ["force"] = true };
 
         var result = await server.CallToolAsync("close_windows_batch", arguments);
@@ -1080,7 +1149,7 @@ public sealed class UserConfirmationContractTests : IDisposable
                 gateHeldDuringTheLaunch = InputGate.IsHeldBy(_flow);
             })
             .ReturnsAsync(new LaunchResult(true, 4321, Status: LaunchStatus.Started));
-        await using var server = await StartAsync(revision, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(revision, _ => Answer("accept"));
 
         // Act
         var result = await server.CallToolAsync("launch_application", ElevatedLaunchArguments());
@@ -1099,12 +1168,12 @@ public sealed class UserConfirmationContractTests : IDisposable
     }
 
     [Theory]
-    [InlineData("decline", null)]
-    [InlineData("accept", false)]
-    public async Task LaunchApplication_RunAsAdminTheUserDoesNotConfirm_StartsNothing(string action, bool? confirm)
+    [InlineData("decline")]
+    [InlineData("cancel")]
+    public async Task LaunchApplication_RunAsAdminTheUserDoesNotConfirm_StartsNothing(string action)
     {
         ElevationNeedsTheUser();
-        await using var server = await StartAsync(null, _ => Answer(action, confirm));
+        await using var server = await StartAsync(null, _ => Answer(action));
 
         var result = await server.CallToolAsync("launch_application", ElevatedLaunchArguments());
 
@@ -1118,7 +1187,7 @@ public sealed class UserConfirmationContractTests : IDisposable
     {
         // UAC is the human approval then
         ElevationNeedsTheUser(needed: false);
-        await using var server = await StartAsync(null, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(null, _ => Answer("accept"));
 
         var result = await server.CallToolAsync("launch_application", ElevatedLaunchArguments());
 
@@ -1179,7 +1248,7 @@ public sealed class UserConfirmationContractTests : IDisposable
     public async Task ApplyLayout_OfAnAgentWrittenLayoutThatWouldLaunch_AsksTheUser_OutsideTheGate(string? revision)
     {
         var applies = AgentLayoutNeedsTheUser();
-        await using var server = await StartAsync(revision, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(revision, _ => Answer("accept"));
 
         var result = await server.CallToolAsync("apply_layout", ApplyAgentLayoutArguments());
 
@@ -1194,12 +1263,12 @@ public sealed class UserConfirmationContractTests : IDisposable
     }
 
     [Theory]
-    [InlineData("decline", null, "declined")]
-    [InlineData("accept", false, "did not confirm")]
-    public async Task ApplyLayout_WhoseLaunchesTheUserDoesNotConfirm_ArrangesWithTheRefusal(string action, bool? confirm, string reason)
+    [InlineData("decline", "declined")]
+    [InlineData("cancel", "dismissed")]
+    public async Task ApplyLayout_WhoseLaunchesTheUserDoesNotConfirm_ArrangesWithTheRefusal(string action, string reason)
     {
         var applies = AgentLayoutNeedsTheUser();
-        await using var server = await StartAsync(null, _ => Answer(action, confirm));
+        await using var server = await StartAsync(null, _ => Answer(action));
 
         await server.CallToolAsync("apply_layout", ApplyAgentLayoutArguments());
 
@@ -1223,7 +1292,7 @@ public sealed class UserConfirmationContractTests : IDisposable
     public async Task ApplyLayout_OfAConfirmedVersion_IsNotAskedAgain()
     {
         var applies = AgentLayoutNeedsTheUser(confirmed: true);
-        await using var server = await StartAsync(null, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(null, _ => Answer("accept"));
 
         await server.CallToolAsync("apply_layout", ApplyAgentLayoutArguments());
 
@@ -1251,7 +1320,7 @@ public sealed class UserConfirmationContractTests : IDisposable
         var many = AgentLayoutStarting(Enumerable.Range(0, 9).Select(i => $@"C:\Tools\app{i}.exe").ToArray());
         _services.Layouts.Setup(l => l.GetPreset("agent-desk")).Returns(many);
         _services.Layouts.Setup(l => l.AreLaunchesConfirmed(many)).Returns(false);
-        await using var server = await StartAsync(null, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(null, _ => Answer("accept"));
 
         await server.CallToolAsync("apply_layout", ApplyAgentLayoutArguments());
 
@@ -1299,7 +1368,7 @@ public sealed class UserConfirmationContractTests : IDisposable
                     {
                         _questions.Add(request!.Message);
                         await layouts.SavePresetAsync(version with { UpdatedAt = version.UpdatedAt.AddMinutes(1) }, token);
-                        return Answer("accept", confirm: true);
+                        return Answer("accept");
                     }
                 }
             };
@@ -1333,7 +1402,7 @@ public sealed class UserConfirmationContractTests : IDisposable
     {
         var applies = AgentLayoutNeedsTheUser();
         _services.Session.Pause(InputControlSources.Hotkey);
-        await using var server = await StartAsync(null, _ => Answer("accept", confirm: true));
+        await using var server = await StartAsync(null, _ => Answer("accept"));
 
         var dryRun = await server.CallToolAsync("apply_layout",
             new Dictionary<string, object?> { ["name"] = "agent-desk", ["launchMissing"] = true, ["dryRun"] = true });

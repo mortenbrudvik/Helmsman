@@ -3304,7 +3304,10 @@ another letter case, a step member run_steps does not take and a step without `t
 `Contract/ToolAnnotationContractTests` holds every tool to a title and all four hints (roadmap M2.10), and pins
 the read-only, destructive and open-world sets. `Contract/UserConfirmationContractTests` covers kill_process,
 close_windows_batch, close_application and close_window's `force` asking the user through elicitation (the main cases
-on both protocol paths). Its elicitation handler takes the
+on both protocol paths), and that their question is a form with no field which the user's Accept answers with yes,
+whatever content comes with it (M7.16; `Unit/Infrastructure/UserConfirmationFormTests` asks both forms directly and
+reads the form the server wrote: `{"type":"object","properties":{}}`, and for allowHostTarget's question one required
+yes field that starts at no). Its elicitation handler takes the
 input gate (`InputGate.TryEnterAsync`) while the question is open: a tool that asked while holding the gate would
 fail it after 5 seconds instead of blocking every input call. `Contract/UserConfirmationFailClosedContractTests` calls
 every tool that asks (kill_process, close_window with `force`, close_windows_batch, close_application,

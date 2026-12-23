@@ -89,21 +89,14 @@ public class ClipboardTools
             $"The AI agent asks to read your clipboard as {Name(format)}. It holds something you or another app copied, not the " +
             "agent, and it may be private (a password, a message, a code). Content that password managers mark as private is " +
             "never shared. Let the agent read what is on the clipboard now, once?",
-            QuestionTitle, _answerTimeout, cancellationToken).ConfigureAwait(false);
+            _answerTimeout, cancellationToken).ConfigureAwait(false);
         if (!answer.Confirmed)
         {
-            // Not asked again about this content: a repeated question must not wear the user down into a yes. That holds
-            // for a question submitted with the box unticked too, so its error must not promise a second question about
-            // the same content: only a new copy is asked about
+            // Not asked again about this content: a repeated question must not wear the user down into a yes
             _clipboard.UserDeclined(sequenceNumber);
             return new GetClipboardResult(false, format,
-                Error: answer.NotTicked
-                    ? $"{UserConfirmation.SubmittedUnticked(QuestionTitle)} Nothing was read from the clipboard, and the user is " +
-                      "not asked again about what is on it now. If they meant yes, they must copy it again (then they can be " +
-                      "asked anew) or paste the text themselves. You can also copy it yourself with send_keys '^c' in the app " +
-                      "that shows it."
-                    : $"{answer.Reason} Nothing was read from the clipboard. Do not ask again unless the user tells you to; ask the " +
-                      "user to paste the text, or copy it yourself with send_keys '^c' in the app that shows it.",
+                Error: $"{answer.Reason} Nothing was read from the clipboard. Do not ask again unless the user tells you to; ask the " +
+                       "user to paste the text, or copy it yourself with send_keys '^c' in the app that shows it.",
                 ErrorCode: ClipboardErrorCode.ConfirmationDeclined);
         }
 
@@ -129,9 +122,6 @@ public class ClipboardTools
 
         return _clipboard.SetText(text);
     }
-
-    /// <summary>The label of the checkbox in get_clipboard's question to the user.</summary>
-    public const string QuestionTitle = "Let the agent read the clipboard";
 
     private static GetClipboardResult AlreadyDeclined(ClipboardFormat format) => new(false, format,
         Error: "The user already did not allow reading what is on the clipboard now, so they are not asked again. Nothing " +

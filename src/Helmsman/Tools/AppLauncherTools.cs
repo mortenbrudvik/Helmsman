@@ -178,7 +178,7 @@ public class AppLauncherTools
             if (preview is { NeedsConfirmation: true, Launch: { } launch } && UserConfirmation.CanAsk(server))
             {
                 var answer = await UserConfirmation.AskAsync(
-                    server!, ElevationQuestion(launch, preview.Reason), "Start as administrator", _answerTimeout, cancellationToken)
+                    server!, ElevationQuestion(launch, preview.Reason), _answerTimeout, cancellationToken)
                     .ConfigureAwait(false);
                 if (!answer.Confirmed)
                 {
@@ -439,8 +439,7 @@ public class AppLauncherTools
             }
 
             var answer = await UserConfirmation.AskAsync(
-                server!, KillQuestion(processId, target, forceKill), forceKill ? "Terminate the process" : "Close the process",
-                _answerTimeout, cancellationToken).ConfigureAwait(false);
+                server!, KillQuestion(processId, target, forceKill), _answerTimeout, cancellationToken).ConfigureAwait(false);
             if (!answer.Confirmed)
             {
                 return new KillResultDto(false, processId, target.ProcessName,

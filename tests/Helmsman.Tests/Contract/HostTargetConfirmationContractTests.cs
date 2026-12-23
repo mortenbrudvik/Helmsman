@@ -9,7 +9,7 @@ namespace Helmsman.Tests.Contract;
 /// <summary>
 /// Contract: allowHostTarget sends input to the agent's own host window (its terminal, editor or chat app) only after the
 /// user confirms it through the client (elicitation), once per call, and fails closed otherwise: a client that cannot ask
-/// (ConfirmationRequired), a user who declines, dismisses, leaves the box unticked or does not answer in time, and a client
+/// (ConfirmationRequired), a user who declines, dismisses, accepts with the yes field left at no or does not answer in time, and a client
 /// that fails to ask (ConfirmationDeclined) all send nothing. allowHostTarget on an ordinary window asks nothing, and the
 /// host without it is refused as before (TargetIsAgentHost), without a question. Runs the real InputSimulationTools,
 /// HostTargetConfirmation, InputSimulationService and InputTargetGuard through an in-process MCP server, with every native
@@ -47,6 +47,7 @@ public sealed class HostTargetConfirmationContractTests : IDisposable
     private readonly Mock<INativeSystemInfoWrapper> _systemInfo = new();
     private readonly InputSession _session;
     private readonly List<string> _questions = [];
+    private readonly List<ElicitRequestParams.RequestSchema?> _forms = [];
     private readonly FakeKeyboardLayoutWrapper _layouts = new() { Layout = FakeKeyboardLayoutWrapper.Us };
     private readonly Mock<IPasteClipboard> _pasteClipboard = new();
     private nint _inFront;
@@ -111,7 +112,12 @@ public sealed class HostTargetConfirmationContractTests : IDisposable
         Yes,
         Decline,
         Dismiss,
-        Unticked,
+
+        /// <summary>Accept with the yes field at no, as the form is shown.</summary>
+        AcceptLeftAtNo,
+
+        /// <summary>Accept with no content at all: what a client sends that shows no field.</summary>
+        AcceptAlone,
         NoAnswerInTime,
         ClientFails
     }
@@ -147,6 +153,7 @@ public sealed class HostTargetConfirmationContractTests : IDisposable
                         lock (_questions)
                         {
                             _questions.Add(request!.Message);
+                            _forms.Add(request.RequestedSchema);
                         }
 
                         meanwhile?.Invoke();
@@ -163,12 +170,13 @@ public sealed class HostTargetConfirmationContractTests : IDisposable
                         {
                             Answer.Decline => new ElicitResult { Action = "decline" },
                             Answer.Dismiss => new ElicitResult { Action = "cancel" },
+                            Answer.AcceptAlone => new ElicitResult { Action = "accept" },
                             _ => new ElicitResult
                             {
                                 Action = "accept",
                                 Content = new Dictionary<string, JsonElement>
                                 {
-                                    [UserConfirmation.ConfirmField] = JsonSerializer.SerializeToElement(given != Answer.Unticked)
+                                    [UserConfirmation.ConfirmField] = JsonSerializer.SerializeToElement(given != Answer.AcceptLeftAtNo)
                                 }
                             }
                         };
@@ -273,7 +281,7 @@ public sealed class HostTargetConfirmationContractTests : IDisposable
         Questions().Should().HaveCount(2);
     }
 
-    // ---- Anything but a ticked yes sends nothing ----
+    // ---- Anything but an Accept with the yes field set to yes sends nothing ----
 
     [Theory]
     [MemberData(nameof(InputTools))]
@@ -288,18 +296,63 @@ public sealed class HostTargetConfirmationContractTests : IDisposable
         Payload(result).GetProperty("error").GetString().Should().Contain("declined");
     }
 
-    [Theory]
-    [InlineData(Answer.Dismiss, "dismissed")]
-    [InlineData(Answer.Unticked, "did not confirm")]
-    public async Task TheUserDismissesOrLeavesTheBoxUnticked_IsConfirmationDeclined(Answer answer, string reason)
+    [Fact]
+    public async Task TheUserDismisses_IsConfirmationDeclined()
     {
         At(Terminal);
-        await using var server = await StartAsync(answer);
+        await using var server = await StartAsync(Answer.Dismiss);
 
         var result = await server.CallToolAsync("type_text", Call("type_text", Terminal));
 
         AssertRefused(result, nameof(WindowErrorCode.ConfirmationDeclined), questions: 1);
-        Payload(result).GetProperty("error").GetString().Should().Contain(reason);
+        Payload(result).GetProperty("error").GetString().Should().Contain("dismissed");
+    }
+
+    [Theory]
+    [InlineData(Answer.AcceptLeftAtNo, null)]
+    [InlineData(Answer.AcceptLeftAtNo, InProcessMcpServer.InitializeRevision)]
+    [InlineData(Answer.AcceptAlone, null)]
+    [InlineData(Answer.AcceptAlone, InProcessMcpServer.InitializeRevision)]
+    public async Task AcceptAlone_IsNotAYesForThisQuestion_AndTheReasonSaysWhy(Answer answer, string? revision)
+    {
+        // Arrange - the other questions take Accept as the yes (M7.16). This one lets the agent type into its own window,
+        // so it keeps a yes field that starts at no: an Accept of the form as it is shown, or with no value, sends nothing
+        At(Terminal);
+        await using var server = await StartAsync(answer, revision);
+
+        // Act
+        var result = await server.CallToolAsync("type_text", Call("type_text", Terminal));
+
+        // Assert - the one no that may have been meant as a yes, so the agent can tell the user what to do
+        AssertRefused(result, nameof(WindowErrorCode.ConfirmationDeclined), questions: 1);
+        Payload(result).GetProperty("error").GetString().Should().Contain(
+            "The user did not confirm: the question was accepted with 'Allow input to the agent's own window' left at no, which counts as no. " +
+            "If they meant yes, they must set it to yes before they accept.");
+    }
+
+    [Theory]
+    [MemberData(nameof(InProcessMcpServer.Revisions), MemberType = typeof(InProcessMcpServer))]
+    public async Task TheQuestion_HasOneRequiredYesFieldThatStartsAtNo_AndEndsWithHowToSetIt(string? revision)
+    {
+        // Arrange
+        At(Terminal);
+        await using var server = await StartAsync(Answer.Decline, revision);
+
+        // Act
+        await server.CallToolAsync("type_text", Call("type_text", Terminal));
+
+        // Assert - the strict form: a checkbox in one client, a line "title*: No" in another, so the text names both
+        Questions().Should().ContainSingle().Which.Should().EndWith(
+            "\n\nTo allow it, set 'Allow input to the agent's own window' to yes before you accept " +
+            "(a checkbox: tick it; in Claude Code: press Space on it). Accepting with it left at no, or declining, stops it.");
+        var form = _forms.Should().ContainSingle().Subject!;
+        var field = form.Properties.Should().ContainSingle().Subject;
+        field.Key.Should().Be(UserConfirmation.ConfirmField);
+        var yesField = field.Value.Should().BeOfType<ElicitRequestParams.BooleanSchema>().Subject;
+        yesField.Title.Should().Be(HostTargetConfirmation.Title);
+        yesField.Default.Should().BeFalse("the user sets it to yes themselves");
+        yesField.Description.Should().Be("Set to yes to let the AI agent do this; leave it at no or decline to stop it");
+        form.Required.Should().Equal(UserConfirmation.ConfirmField);
     }
 
     [Theory]

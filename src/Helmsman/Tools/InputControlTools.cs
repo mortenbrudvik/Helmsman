@@ -1,9 +1,9 @@
 using System.ComponentModel;
 using System.Globalization;
-using System.Text.Json;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using Helmsman.Infrastructure;
 using Helmsman.Models;
 using Helmsman.Services;
 using Helmsman.Services.Interfaces;
@@ -23,7 +23,7 @@ public class InputControlTools
     /// <summary>The name of the yes/no field in the confirmation question.</summary>
     public const string ResumeField = "resume";
 
-    /// <summary>The title of that field, a checkbox that starts unticked. The question and the error for an unticked answer name it.</summary>
+    /// <summary>The title of that field, which starts at no. The question and the error for an answer that left it at no name it.</summary>
     public const string ResumeTitle = "Resume input";
 
     private readonly IInputSession _session;
@@ -208,10 +208,12 @@ public class InputControlTools
         }
         var question = new ElicitRequestParams
         {
-            // The last paragraph says what the box means: it starts unticked, and submitting it so is a no (M7.15)
+            // The last paragraph says what the field means: it starts at no, and accepting it so is a no (M7.15). A resume
+            // undoes the user's emergency stop, so Accept alone is not a yes here, as it is for most questions (M7.16)
             Message = $"The AI agent asks to resume keyboard and mouse input. {pausedBy}{everyServer}{afterResume} Resume only if you " +
                       "want the agent to send input to your desktop again.\n\n" +
-                      $"To resume, tick '{ResumeTitle}' and submit. Submitting with it unticked, or declining, leaves input paused.",
+                      $"To resume, set '{ResumeTitle}' to yes before you accept {UserConfirmation.HowToSetYes}. Accepting with it " +
+                      "left at no, or declining, leaves input paused.",
             RequestedSchema = new ElicitRequestParams.RequestSchema
             {
                 Properties = new Dictionary<string, ElicitRequestParams.PrimitiveSchemaDefinition>
@@ -219,7 +221,7 @@ public class InputControlTools
                     [ResumeField] = new ElicitRequestParams.BooleanSchema
                     {
                         Title = ResumeTitle,
-                        Description = "Let the agent send keyboard and mouse input again",
+                        Description = "Set to yes to let the agent send keyboard and mouse input again; leave it at no or decline to keep input paused",
                         Default = false
                     }
                 },
@@ -264,11 +266,11 @@ public class InputControlTools
                             "The answer was for the earlier pause, so input stays paused; ask the user what to do.");
         }
 
-        if (!Confirmed(answer))
+        if (!UserConfirmation.SaysYes(answer, ResumeField))
         {
             return Declined(answer.IsAccepted
-                ? $"The user did not confirm the resume: the question was submitted with '{ResumeTitle}' unticked, which counts as " +
-                  "no. If they meant yes, they must tick it before they submit. Input stays paused; ask the user what to do."
+                ? $"The user did not confirm the resume: the question was accepted with '{ResumeTitle}' left at no, which counts as " +
+                  "no. If they meant yes, they must set it to yes before they accept. Input stays paused; ask the user what to do."
                 : $"The user {(answer.Action == "decline" ? "declined" : "dismissed")} the resume. Input stays paused; ask the user what to do.");
         }
 
@@ -426,14 +428,6 @@ public class InputControlTools
         ? $"another Helmsman server has registered {hotkey.Chord ?? "it"}, and its presses reach this server only " +
           "through the shared pause, which this server cannot read (a press pauses or resumes only the other servers)"
         : $"this server has not registered it ({hotkey.State})";
-
-    /// <summary>The user accepted and ticked the resume field.</summary>
-    private static bool Confirmed(ElicitResult answer) =>
-        answer.IsAccepted &&
-        answer.Content != null &&
-        answer.Content.TryGetValue(ResumeField, out var value) &&
-        (value.ValueKind == JsonValueKind.True ||
-         (value.ValueKind == JsonValueKind.String && string.Equals(value.GetString(), "true", StringComparison.OrdinalIgnoreCase)));
 
     private static string Since(DateTimeOffset? at) =>
         at is { } time ? $" at {time.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)}" : string.Empty;
