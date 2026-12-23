@@ -59,7 +59,12 @@ public sealed class DebugBrowserLifecycle : IDebugBrowserLifecycle
     /// <summary>The browsers this server started, by PID, with the start time and profile they were started with.</summary>
     private readonly ConcurrentDictionary<int, StartedBrowser> _started = new();
 
-    private sealed record StartedBrowser(int ProcessId, DateTime StartTime, string UserDataDir);
+    /// <param name="ProcessId">The browser's main process.</param>
+    /// <param name="StartTime">Its start time, so that a later process with the PID is not taken for it.</param>
+    /// <param name="UserDataDir">The profile it was started with, normalized.</param>
+    /// <param name="CreatedTemporaryProfile">True when the launch named no profile and no userDataDir, so it made the new
+    /// temporary profile itself; false for a folder the caller passed, wherever it lies.</param>
+    private sealed record StartedBrowser(int ProcessId, DateTime StartTime, string UserDataDir, bool CreatedTemporaryProfile);
 
     /// <param name="launcher">Starts the browser (launch_browser_with_debug's launch).</param>
     /// <param name="native">Reads process lists, command lines and start times; opens and ends processes.</param>
@@ -102,6 +107,9 @@ public sealed class DebugBrowserLifecycle : IDebugBrowserLifecycle
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // Read before a named profile becomes a userDataDir below: only then does the launcher make a new temporary profile
+        var createsTemporaryProfile = request.ProfileName == null && request.UserDataDir == null;
+
         if (request.ProfileName != null)
         {
             if (request.UserDataDir != null)
@@ -139,7 +147,7 @@ public sealed class DebugBrowserLifecycle : IDebugBrowserLifecycle
 
         var result = await _launcher.LaunchBrowserWithDebugAsync(request, cancellationToken).ConfigureAwait(false);
         if (result is { ProcessId: int processId, StartTime: DateTime startTime, UserDataDir: { } profile })
-            _started[processId] = new StartedBrowser(processId, startTime, DebugBrowserProfiles.Normalize(profile));
+            _started[processId] = new StartedBrowser(processId, startTime, DebugBrowserProfiles.Normalize(profile), createsTemporaryProfile);
 
         return result;
     }
@@ -470,7 +478,11 @@ public sealed class DebugBrowserLifecycle : IDebugBrowserLifecycle
             ? $"deleteProfile does not apply to a userDataDir that was passed: '{profile}' is kept."
             : null;
         return new DebugBrowserCloseCheck(
-            new DebugBrowserCloseTarget(pid, processName, startTime, profile, kind, started != null, deletes, helpers, warning), null);
+            new DebugBrowserCloseTarget(pid, processName, startTime, profile, kind, started != null, deletes, helpers, warning)
+            {
+                CreatedTemporaryProfile = started is { CreatedTemporaryProfile: true } && kind == DebugProfileKind.Temporary
+            },
+            null);
     }
 
     /// <inheritdoc />

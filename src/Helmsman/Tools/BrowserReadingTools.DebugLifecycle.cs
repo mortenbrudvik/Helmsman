@@ -119,8 +119,9 @@ public partial class BrowserReadingTools
         // No question and no confirm for a browser this server process started itself with a new, empty profile that is
         // deleted on close: nothing of the user's is in it, launch_browser_with_debug already ends such a browser on its
         // own failure paths, and close_window on its windows needs no confirmation (M7.15). A named profile, a
-        // userDataDir, and a browser this process did not start (an earlier run's) are confirmed as before.
-        var ownThrowaway = target.StartedByServer && target.ProfileKind == DebugProfileKind.Temporary;
+        // userDataDir (also one inside the server's temporary root: the launch did not create it, so it need not be
+        // empty), and a browser this process did not start (an earlier run's) are confirmed as before.
+        var ownThrowaway = target.StartedByServer && target.CreatedTemporaryProfile && target.ProfileKind == DebugProfileKind.Temporary;
         if (!ownThrowaway && UserConfirmation.CanAsk(server))
         {
             // Asked before the input gate is taken: a user who takes minutes to answer must not hold up every input call

@@ -579,6 +579,76 @@ public sealed class DebugBrowserLifecycleTests : IDisposable
     }
 
     [Fact]
+    public async Task CheckClose_ABrowserTheServerStartedWithANewTemporaryProfile_IsMarkedAsHavingAProfileTheLaunchCreated()
+    {
+        // Arrange - no profile and no userDataDir: the launcher makes the new temporary profile
+        var profile = TemporaryProfile();
+        var sut = CreateSut();
+        LaunchReturns(Started(DebugPid, profile));
+        await sut.LaunchAsync(new DebugBrowserLaunchRequest(DebugBrowser.Chrome));
+        Running(DebugPid, CommandLine(profile));
+
+        // Act
+        var target = sut.CheckClose(DebugPid, null, deleteProfile: false).Target!;
+
+        // Assert
+        target.StartedByServer.Should().BeTrue();
+        target.ProfileKind.Should().Be(DebugProfileKind.Temporary);
+        target.CreatedTemporaryProfile.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task CheckClose_ABrowserTheServerStartedWithAUserDataDirInsideItsTemporaryRoot_IsNotMarkedAsHavingAProfileTheLaunchCreated()
+    {
+        // Arrange - an explicit userDataDir that lies in the server's temporary root, named like a temporary profile: the
+        // folder was passed, so it need not be new and empty (close_debug_browser still confirms its close, M7.15)
+        var profile = TemporaryProfile();
+        var sut = CreateSut();
+        LaunchReturns(Started(DebugPid, profile));
+        await sut.LaunchAsync(new DebugBrowserLaunchRequest(DebugBrowser.Chrome, UserDataDir: profile));
+        Running(DebugPid, CommandLine(profile));
+
+        // Act
+        var target = sut.CheckClose(DebugPid, null, deleteProfile: false).Target!;
+
+        // Assert - everything else about it is as before: the server's own, of the Temporary kind, deleted on close
+        target.StartedByServer.Should().BeTrue();
+        target.ProfileKind.Should().Be(DebugProfileKind.Temporary);
+        target.DeletesProfile.Should().BeTrue();
+        target.CreatedTemporaryProfile.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task CheckClose_ABrowserTheServerStartedWithANamedProfile_IsNotMarkedAsHavingAProfileTheLaunchCreated()
+    {
+        // Arrange
+        var profile = Path.Combine(_profiles.NamedRoot, "work");
+        var sut = CreateSut();
+        LaunchReturns(Started(DebugPid, profile));
+        await sut.LaunchAsync(new DebugBrowserLaunchRequest(DebugBrowser.Chrome) { ProfileName = "work" });
+        Running(DebugPid, CommandLine(profile));
+
+        // Act
+        var target = sut.CheckClose(DebugPid, null, deleteProfile: false).Target!;
+
+        // Assert
+        target.StartedByServer.Should().BeTrue();
+        target.CreatedTemporaryProfile.Should().BeFalse();
+    }
+
+    [Fact]
+    public void CheckClose_ATemporaryProfilesBrowserTheServerDidNotStart_IsNotMarkedAsHavingAProfileTheLaunchCreated()
+    {
+        // An earlier run's browser: known only by its command line
+        Running(DebugPid, CommandLine(TemporaryProfile()));
+
+        var target = CreateSut().CheckClose(DebugPid, null, deleteProfile: false).Target!;
+
+        target.StartedByServer.Should().BeFalse();
+        target.CreatedTemporaryProfile.Should().BeFalse();
+    }
+
+    [Fact]
     public void CheckClose_ANamedProfile_IsKept_WithoutDeleteProfile()
     {
         Running(DebugPid, CommandLine(Path.Combine(_profiles.NamedRoot, "work")));

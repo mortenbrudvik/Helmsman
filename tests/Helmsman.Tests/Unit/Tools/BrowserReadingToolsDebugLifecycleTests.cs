@@ -20,7 +20,10 @@ public class BrowserReadingToolsDebugLifecycleTests
 
     private static readonly DebugBrowserCloseTarget Target = new(
         4321, "chrome", new DateTime(2026, 10, 15, 9, 0, 0, DateTimeKind.Utc), @"C:\Temp\Helmsman\browser-debug\0123456789abcdef0123456789abcdef",
-        DebugProfileKind.Temporary, StartedByServer: true, DeletesProfile: true, Helpers: []);
+        DebugProfileKind.Temporary, StartedByServer: true, DeletesProfile: true, Helpers: [])
+    {
+        CreatedTemporaryProfile = true
+    };
 
     private readonly Mock<IBrowserReadingService> _reads = new();
     private readonly Mock<IProcessService> _processes = new();
@@ -276,13 +279,16 @@ public class BrowserReadingToolsDebugLifecycleTests
 
     /// <summary>
     /// The browsers that still need the user's yes (M7.15): every one but a browser this server process started with a
-    /// temporary profile. Whether this server started it, its profile kind, and whether the profile is deleted.
+    /// temporary profile the launch itself created. Whether this server started it, its profile kind, and whether the
+    /// profile is deleted; none of them has a profile the launch created.
     /// </summary>
     public static TheoryData<bool, DebugProfileKind, bool> BrowsersThatNeedConfirmation => new()
     {
         { true, DebugProfileKind.Named, false },
         { true, DebugProfileKind.Named, true },
         { true, DebugProfileKind.Custom, false },
+        // Started by this server with a userDataDir that lies inside its temporary root: the folder was passed, not created
+        { true, DebugProfileKind.Temporary, true },
         { false, DebugProfileKind.Temporary, true },
         { false, DebugProfileKind.Named, false }
     };
@@ -290,7 +296,11 @@ public class BrowserReadingToolsDebugLifecycleTests
     private void TheCheckedBrowserIs(bool startedByServer, DebugProfileKind kind, bool deletesProfile) =>
         _lifecycle.Setup(l => l.CheckClose(It.IsAny<int?>(), It.IsAny<int?>(), It.IsAny<bool>()))
             .Returns(new DebugBrowserCloseCheck(
-                Target with { StartedByServer = startedByServer, ProfileKind = kind, DeletesProfile = deletesProfile }, null));
+                Target with
+                {
+                    StartedByServer = startedByServer, ProfileKind = kind, DeletesProfile = deletesProfile, CreatedTemporaryProfile = false
+                },
+                null));
 
     /// <summary>
     /// A server whose client can ask the user (it declares form elicitation) and the requests it sent to the client. No
@@ -340,6 +350,26 @@ public class BrowserReadingToolsDebugLifecycleTests
         sent.Should().BeEmpty("the user is not asked about a browser the server started with a throwaway profile");
         _lifecycle.Verify(l => l.CloseAsync(Target, It.IsAny<TimeSpan>(), It.IsAny<Func<CancellationToken, Task<IDisposable>>>(),
             It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Close_OfABrowserThisServerStartedWithAUserDataDirInsideItsTemporaryRoot_IsStillConfirmed()
+    {
+        // Arrange - launched with an explicit userDataDir that happens to lie in the server's temporary root: the kind is
+        // Temporary and the folder is deleted, but the launch did not create it, so it need not be new and empty
+        _lifecycle.Setup(l => l.CheckClose(It.IsAny<int?>(), It.IsAny<int?>(), It.IsAny<bool>()))
+            .Returns(new DebugBrowserCloseCheck(Target with { CreatedTemporaryProfile = false }, null));
+        var (server, sent) = ServerThatCanAsk();
+
+        // Act - without confirm on a client that cannot ask, and on one that can
+        var cannotAsk = await CreateSut().CloseDebugBrowser(4321);
+        var canAsk = await CreateSut().CloseDebugBrowser(4321, confirm: true, server: server.Object);
+
+        // Assert
+        cannotAsk.ErrorCode.Should().Be(nameof(ProcessErrorCode.ConfirmationRequired));
+        sent.Should().Equal(RequestMethods.ElicitationCreate);
+        canAsk.ErrorCode.Should().Be(nameof(ProcessErrorCode.ConfirmationDeclined));
+        VerifyNothingClosed();
     }
 
     [Theory]

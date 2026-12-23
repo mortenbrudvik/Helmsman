@@ -139,7 +139,11 @@ public sealed class ContractServices : IDisposable
     public static readonly DebugBrowserCloseTarget TypicalDebugBrowser = new(
         31_337, "chrome", new DateTime(2026, 10, 15, 9, 0, 0, DateTimeKind.Utc),
         @"C:\Users\user\AppData\Local\Temp\Helmsman\browser-debug\6f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f",
-        DebugProfileKind.Temporary, StartedByServer: true, DeletesProfile: true, Helpers: []);
+        DebugProfileKind.Temporary, StartedByServer: true, DeletesProfile: true, Helpers: [])
+    {
+        CreatedTemporaryProfile = true
+    };
+
     public InputSession Session { get; }
 
     /// <summary>The fake input layer under <see cref="Session"/>: the cursor, the keys that are down and Caps Lock (get_desktop_state).</summary>

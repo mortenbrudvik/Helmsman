@@ -37,7 +37,17 @@ public sealed record DebugBrowserCloseTarget(
     bool StartedByServer,
     bool DeletesProfile,
     IReadOnlyList<(int ProcessId, DateTime? StartTime)> Helpers,
-    string? Warning = null);
+    string? Warning = null)
+{
+    /// <summary>
+    /// True only when this server process started the browser with a launch that named no profile and no userDataDir, so
+    /// the launch itself made the temporary profile it runs with: new, empty, and nothing of the user's in it. Only such
+    /// a browser is closed without a confirmation (M7.15). False for a userDataDir that was passed, also one that lies
+    /// inside the server's temporary root (<see cref="ProfileKind"/> is Temporary for it and it is deleted, but the
+    /// launch did not create it), and for a browser this process did not start.
+    /// </summary>
+    public bool CreatedTemporaryProfile { get; init; }
+}
 
 /// <summary>What close_debug_browser checked: the browser to close, or why it is refused (nothing was done).</summary>
 public sealed record DebugBrowserCloseCheck(DebugBrowserCloseTarget? Target, DebugBrowserCloseResult? Refusal)

@@ -217,7 +217,10 @@ public sealed class UserConfirmationContractTests : IDisposable
             .Returns(new DebugBrowserCloseCheck(browser, null));
 
     /// <summary>A debug browser of an earlier server run: known only by its command line, with a temporary profile in the server's folder.</summary>
-    private static readonly DebugBrowserCloseTarget EarlierRunsDebugBrowser = ContractServices.TypicalDebugBrowser with { StartedByServer = false };
+    private static readonly DebugBrowserCloseTarget EarlierRunsDebugBrowser = ContractServices.TypicalDebugBrowser with
+    {
+        StartedByServer = false, CreatedTemporaryProfile = false
+    };
 
     /// <summary>A debug browser this server started with the named profile "work", which is kept: it may hold the user's sign-ins.</summary>
     private static readonly DebugBrowserCloseTarget NamedProfileDebugBrowser = ContractServices.TypicalDebugBrowser with

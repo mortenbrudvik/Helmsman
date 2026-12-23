@@ -11,7 +11,10 @@ namespace Helmsman.Infrastructure;
 /// <summary>The user's answer to a confirmation question: confirmed, or why not.</summary>
 /// <param name="Confirmed">True when the user accepted and ticked the confirmation.</param>
 /// <param name="Reason">Why the action must not go ahead: declined, dismissed, not answered, or not asked; null when confirmed.</param>
-public sealed record ConfirmationAnswer(bool Confirmed, string? Reason);
+/// <param name="NotTicked">True when the user submitted the question with the box unticked: a no like any other, but the one
+/// answer that may have been meant as a yes. A tool that does not ask again says so in its own words
+/// (<see cref="UserConfirmation.SubmittedUnticked"/>) instead of <see cref="UserConfirmation.NotTickedReason"/>'s advice.</param>
+public sealed record ConfirmationAnswer(bool Confirmed, string? Reason, bool NotTicked = false);
 
 /// <summary>
 /// Asks the user, not the model, to confirm an irreversible action (roadmap M2.10): the MCP client shows the question
@@ -93,9 +96,9 @@ public static class UserConfirmation
             return new ConfirmationAnswer(true, null);
         }
 
-        return new ConfirmationAnswer(false, answer.IsAccepted
-            ? NotTickedReason(title)
-            : $"The user {(answer.Action == "decline" ? "declined" : "dismissed")} the question.");
+        return answer.IsAccepted
+            ? new ConfirmationAnswer(false, NotTickedReason(title), NotTicked: true)
+            : new ConfirmationAnswer(false, $"The user {(answer.Action == "decline" ? "declined" : "dismissed")} the question.");
     }
 
     /// <summary>
@@ -107,11 +110,15 @@ public static class UserConfirmation
 
     /// <summary>
     /// Why a question the user submitted without ticking the checkbox labelled <paramref name="title"/> is no
-    /// confirmation. It is still a no: only a ticked box is a yes.
+    /// confirmation. It is still a no: only a ticked box is a yes. Its last sentence holds only for a tool that asks
+    /// again on the next call; one that does not (get_clipboard) follows <see cref="SubmittedUnticked"/> with its own.
     /// </summary>
     public static string NotTickedReason(string title) =>
-        $"The user did not confirm: the question was submitted with '{title}' unticked, which counts as no. " +
-        "If they meant yes, they must tick it before they submit.";
+        $"{SubmittedUnticked(title)} If they meant yes, they must tick it before they submit.";
+
+    /// <summary>What the user did when they submitted a question without ticking the checkbox labelled <paramref name="title"/>.</summary>
+    public static string SubmittedUnticked(string title) =>
+        $"The user did not confirm: the question was submitted with '{title}' unticked, which counts as no.";
 
     /// <summary>
     /// Why a question that got no answer within <paramref name="timeout"/> is no confirmation, with the wait in seconds below

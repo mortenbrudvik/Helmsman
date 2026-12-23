@@ -122,6 +122,55 @@ public sealed class ClipboardToolContractTests
     }
 
     [Fact]
+    public async Task AQuestionSubmittedWithTheBoxUnticked_IsNotAskedAgain_AndTheErrorDoesNotPromiseItIs()
+    {
+        // Arrange - the user may have meant yes and only submitted. It is still a no, and it is recorded like any other
+        // no, so the error must not tell the agent to have the box ticked on a second call: that call asks nothing
+        _clipboard.UserCopies("hunter2");
+        await using var server = await StartAsync(_ => Answer("accept", confirm: false));
+
+        // Act
+        var first = await server.CallToolAsync("get_clipboard", new Dictionary<string, object?>());
+        var again = await server.CallToolAsync("get_clipboard", new Dictionary<string, object?>());
+
+        // Assert - what the user did, that this content is not asked about again, and what does work
+        first.IsError.Should().BeTrue();
+        Payload(first).GetProperty("errorCode").GetString().Should().Be(nameof(ClipboardErrorCode.ConfirmationDeclined));
+        Payload(first).GetProperty("error").GetString().Should()
+            .StartWith("The user did not confirm: the question was submitted with 'Let the agent read the clipboard' unticked, " +
+                       "which counts as no. Nothing was read from the clipboard, and the user is not asked again about what is on it now.")
+            .And.Contain("they must copy it again (then they can be asked anew) or paste the text themselves")
+            .And.NotContain("tick it before they submit");
+
+        again.IsError.Should().BeTrue();
+        Payload(again).GetProperty("errorCode").GetString().Should().Be(nameof(ClipboardErrorCode.ConfirmationDeclined));
+        Payload(again).GetProperty("error").GetString().Should().Contain("not asked again");
+        _questions.Should().ContainSingle("the second call is refused without a question");
+        _clipboard.Reads.Should().Be(0);
+
+        // A new copy is new content: the user is asked anew, as the error says
+        _clipboard.UserCopies("hunter2");
+        await server.CallToolAsync("get_clipboard", new Dictionary<string, object?>());
+        _questions.Should().HaveCount(2);
+    }
+
+    [Theory]
+    [InlineData("decline")]
+    [InlineData("cancel")]
+    public async Task ADeclinedOrDismissedQuestion_KeepsItsError(string action)
+    {
+        _clipboard.UserCopies("hunter2");
+        await using var server = await StartAsync(_ => Answer(action));
+
+        var result = await server.CallToolAsync("get_clipboard", new Dictionary<string, object?>());
+
+        Payload(result).GetProperty("error").GetString().Should()
+            .Be($"The user {(action == "decline" ? "declined" : "dismissed")} the question. Nothing was read from the clipboard. " +
+                "Do not ask again unless the user tells you to; ask the user to paste the text, or copy it yourself with " +
+                "send_keys '^c' in the app that shows it.");
+    }
+
+    [Fact]
     public async Task WhileTheUserIsAsked_AnotherReadDoesNotAskAgain()
     {
         // Arrange - one question at a time (review PRIVA-3): parallel calls must not stack questions, of which one careless
