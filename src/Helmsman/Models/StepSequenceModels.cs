@@ -181,13 +181,17 @@ public record RunStepsResult(
 {
     /// <summary>
     /// observe 'state' or 'screenshot': get_desktop_state's observation of the run's window (else of the window in front)
-    /// after the last step that ran, as the action tools return it; null otherwise.
+    /// after the last step that ran, as the action tools return it; null otherwise. When input of a step went to a dialog of
+    /// the window's application that was in front of it and that dialog is still open, it is the dialog's, and the run's
+    /// warning says so; observe 'changes' then has it too, beside the changes (roadmap M7.13).
     /// </summary>
     public DesktopState? Observed { get; init; }
 
     /// <summary>
     /// observe 'changes': what changed in the run's window from just before the first step to just after the last step that
-    /// ran, as the action tools return it; null otherwise.
+    /// ran, as the action tools return it; null otherwise. When input of a step went to a dialog of the window's application
+    /// that was in front of it, the dialog is not part of the comparison, and its warning says so: changed is then true (the
+    /// run's window changed) or null, never false (roadmap M7.13).
     /// </summary>
     public ObservedChanges? Changes { get; init; }
 }

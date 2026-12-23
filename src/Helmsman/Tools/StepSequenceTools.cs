@@ -148,12 +148,16 @@ public class StepSequenceTools
         var before = await ActionObservation.BeforeAsync(observe, handle, _desktopState, cancellationToken,
             TimeSpan.FromMilliseconds(maxDurationMs)).ConfigureAwait(false);
         var spentBefore = reading.Elapsed;
+
+        // The keyboard steps note the dialog that got their input in place of their window, for the observation (roadmap
+        // M7.13). Entered here, on the run's own flow, which the steps' calls are awaited on
+        var dialogs = observe == ObserveMode.None ? null : DialogInputScope.Enter();
         RunObservation? observation = null;
         var run = await _runner.RunAsync(handle, checkedSteps, dispatcher, TimeSpan.FromMilliseconds(maxDurationMs),
             TimeSpan.FromMilliseconds(delayBetweenStepsMs), ToolProgress.ForServices(progress), cancellationToken,
             observe == ObserveMode.None ? null : async ct =>
             {
-                observation = await ObserveAsync(handle, observe, before, ct).ConfigureAwait(false);
+                observation = await ObserveAsync(handle, observe, before, dialogs!.Dialogs, ct).ConfigureAwait(false);
                 return new StepRunReserve(observation.TextLength, observation.Image == null ? 0 : 1);
             }, spentBefore).ConfigureAwait(false);
 
@@ -178,16 +182,38 @@ public class StepSequenceTools
     /// The observation after the run: of the run's window while it is still a window, else of the window in front. One that
     /// fails or is longer than <see cref="MaxObservationLength"/> is left out with a warning; the run's result stays as it is.
     /// </summary>
+    /// <remarks>
+    /// When a step's input went to a dialog of the window's application that was in front of it (<paramref name="dialogs"/>,
+    /// roadmap M7.11 and M7.13), the run's window is not where the run acted. While such a dialog is still open it is what is
+    /// observed, as after a single call: 'state' and 'screenshot' read it in place of the run's window, and 'changes' still
+    /// compares the run's window, which was read before the run, and adds the dialog's read as observed
+    /// (<see cref="WithDialogAsync"/>). A run without such a step is observed as before.
+    /// </remarks>
     private async Task<RunObservation> ObserveAsync(nint window, ObserveMode observe, ObservationBaseline? before,
-        CancellationToken cancellationToken)
+        IReadOnlyList<WindowSummary> dialogs, CancellationToken cancellationToken)
     {
         try
         {
-            var (observed, image) = await ActionObservation.ObserveAsync(new RunObservation(), window, refusedWindow: false, observe,
-                (o, state) => o with { Observed = state }, _desktopState, _windows, cancellationToken, before,
-                (o, changes) => o with { Changes = changes }).ConfigureAwait(false);
-            var length = (observed.Observed == null ? 0 : JsonSerializer.Serialize(observed.Observed, ToolJson.SerializerOptions).Length) +
-                         (observed.Changes == null ? 0 : JsonSerializer.Serialize(observed.Changes, ToolJson.SerializerOptions).Length);
+            // The dialog that got input last and is still open; when none is open, the one that got it last
+            var dialog = dialogs.LastOrDefault(IsOpen) ?? dialogs.LastOrDefault();
+            var open = dialog != null && IsOpen(dialog);
+            var (observed, image) = await ActionObservation.ObserveAsync(new RunObservation(), open ? dialog!.Handle : window,
+                refusedWindow: false, observe, (o, state) => o with { Observed = state }, _desktopState, _windows, cancellationToken,
+                before, (o, changes) => o with { Changes = changes }).ConfigureAwait(false);
+            if (dialog != null && observe == ObserveMode.Changes)
+            {
+                observed = await WithDialogAsync(observed, window, dialog, open, cancellationToken).ConfigureAwait(false);
+            }
+            else if (dialog != null && observed.Observed?.WindowHandle == dialog.Handle)
+            {
+                observed = observed with
+                {
+                    Warning = $"observed is {Name(dialog)}, the dialog of the same application that input of the run went to, " +
+                              $"not window {window}."
+                };
+            }
+
+            var length = Length(observed);
             return length <= MaxObservationLength
                 ? observed with { Image = image, TextLength = length }
                 : new RunObservation(Warning: $"The observation was left out: it was {length} characters, more than the " +
@@ -198,6 +224,90 @@ public class StepSequenceTools
             return new RunObservation(Warning: $"The observation after the run failed ({e.GetType().Name}).");
         }
     }
+
+    /// <summary>
+    /// observe 'changes' of a run in which input went to <paramref name="dialog"/>, a dialog of the application in front of
+    /// the step's window (roadmap M7.13): the comparison is of the run's window, so it never says changed false. Changes it
+    /// found stand, with a note that they are not the dialog's; with none, changed is null and the note says why, as a single
+    /// call's does (roadmap M7.11). While the dialog is still open its read is added as observed, when that fits in
+    /// <see cref="MaxObservationLength"/> beside the changes. A comparison that read the dialog itself (it came to the front
+    /// during the run, or nothing was read before the run) is left as it is.
+    /// </summary>
+    private async Task<RunObservation> WithDialogAsync(RunObservation observed, nint window, WindowSummary dialog, bool open,
+        CancellationToken cancellationToken)
+    {
+        if (observed.Changes is not { } changes || changes.WindowHandle == dialog.Handle)
+        {
+            return observed;
+        }
+
+        var dialogOf = $"{Name(dialog)}, a dialog of the same application that was in front of window {window}";
+        var compared = changes.WindowHandle != 0 ? changes.WindowHandle : window;
+        var note = changes.Changed switch
+        {
+            true => $"The changes are of window {compared} only: input of the run went to {dialogOf}, and what it did there is not compared.",
+            false => $"changed is null: input of the run went to {dialogOf}, and window {compared}, which was compared, shows no difference.",
+            null => $"Input of the run also went to {dialogOf}, which is not compared."
+        };
+
+        // A comparison that could not tell says why first; one that found changes or none says so after the note
+        RunObservation With(string tail) => observed with
+        {
+            Changes = changes with
+            {
+                Changed = changes.Changed == true ? true : null,
+                Warning = changes.Warning == null ? note + tail
+                    : changes.Changed == null ? $"{changes.Warning} {note}{tail}"
+                    : $"{note}{tail} {changes.Warning}"
+            }
+        };
+
+        if (!open)
+        {
+            return With(" That dialog is closed now.");
+        }
+
+        // The comparison already returned a read (the read after the run could not be compared): observed stays that read
+        if (observed.Observed != null)
+        {
+            return With(" That dialog is still open.");
+        }
+
+        DesktopState? state;
+        try
+        {
+            (state, _) = await ActionObservation.ObserveAsync<DesktopState?>(null, dialog.Handle, refusedWindow: false,
+                ObserveMode.State, (_, read) => read, _desktopState, _windows, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return With($" That dialog is still open; its read failed ({e.GetType().Name}).");
+        }
+
+        // It closed just now: the read is of the window in front instead, which is not what the note is about
+        if (state?.WindowHandle != dialog.Handle)
+        {
+            return With(" That dialog is closed now.");
+        }
+
+        var withDialog = With(" Observed is that dialog after the run.") with { Observed = state };
+        return Length(withDialog) <= MaxObservationLength
+            ? withDialog
+            : With(" That dialog is still open; its read was left out as too long: call get_desktop_state with its handle.");
+    }
+
+    /// <summary>True while <paramref name="dialog"/> is a window that is shown.</summary>
+    private bool IsOpen(WindowSummary dialog) => _windows.GetWindowInfo((nint)dialog.Handle) is { IsVisible: true };
+
+    /// <summary>A window as the input guard's messages name it.</summary>
+    private static string Name(WindowSummary window) => window.Title.Length > 0
+        ? $"'{window.Title}' ({window.ProcessName}, handle {window.Handle})"
+        : $"an untitled window of {window.ProcessName} (handle {window.Handle})";
+
+    /// <summary>The characters of JSON an observation takes of the result.</summary>
+    private static int Length(RunObservation observation) =>
+        (observation.Observed == null ? 0 : JsonSerializer.Serialize(observation.Observed, ToolJson.SerializerOptions).Length) +
+        (observation.Changes == null ? 0 : JsonSerializer.Serialize(observation.Changes, ToolJson.SerializerOptions).Length);
 
     /// <summary>The run's observation, apart from its result until the steps' results are cut to the room it leaves.</summary>
     private sealed record RunObservation(
