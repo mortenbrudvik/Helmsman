@@ -5847,7 +5847,7 @@
             "default": 0
           },
           "delayBetweenMs": {
-            "description": "Milliseconds between presses, 0-1000 (default 0: one batch). presses x (holdMs + delayBetweenMs) is at most 10000",
+            "description": "Milliseconds between presses, 0-1000 (default 0). presses x (holdMs + delayBetweenMs) is at most 10000",
             "type": "integer",
             "default": 0
           },

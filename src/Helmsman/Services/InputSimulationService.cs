@@ -119,6 +119,95 @@ public partial class InputSimulationService : IInputSimulationService
     }
 
     /// <summary>
+    /// How long a keyboard call waits, at most, after a key that commonly closes a dialog (<see cref="ClosesADialog"/>)
+    /// before it checks the window for the keys after it (roadmap M7.14): the application closes the dialog some time after
+    /// SendInput returns, so a check right after the key would still see the dialog in front, and the next keys would go to
+    /// the window behind it while the result named the dialog. Only when another window owns the receiving window
+    /// (<see cref="InputGuardResult.ReceivingIsOwned"/>) and more keys follow; the wait ends as soon as another window is in
+    /// front (<see cref="IInputTargetGuard.ReceiverLeftFront"/>), so it runs out only when the key did not close the window.
+    /// 150 ms: several times what an idle application takes to close a dialog, and short next to a tool call. An
+    /// application that takes longer still gets the keys after the change (they wait in its queue behind the key).
+    /// </summary>
+    public static readonly TimeSpan ReceiverCloseWait = TimeSpan.FromMilliseconds(150);
+
+    /// <summary>How often the window in front is read while <see cref="ReceiverCloseWait"/> runs.</summary>
+    public static readonly TimeSpan ReceiverClosePoll = TimeSpan.FromMilliseconds(10);
+
+    /// <summary>
+    /// The most one call waits in all for <see cref="ReceiverCloseWait"/> (20 waits that ran out): the input gate is held
+    /// meanwhile, so many keys that close nothing (Enter 100 times in a dialog) cannot hold it for long. After that the keys
+    /// are still checked before every batch, without the wait.
+    /// </summary>
+    public static readonly TimeSpan ReceiverCloseWaitBudget = TimeSpan.FromSeconds(3);
+
+    /// <summary>The clock <see cref="ReceiverCloseWait"/> is measured on; the system clock by default.</summary>
+    public TimeProvider Clock { get; init; } = TimeProvider.System;
+
+    /// <summary>
+    /// How a keyboard call waits: between the reads of the window in front while <see cref="ReceiverCloseWait"/> runs, and
+    /// for its own delays between keys (delayMs, delayBetweenMs, holdMs). A timer on <see cref="Clock"/> by default. Tests
+    /// pass one that does not sleep.
+    /// </summary>
+    public Func<TimeSpan, CancellationToken, Task>? Delay { get; init; }
+
+    private Task WaitAsync(TimeSpan wait, CancellationToken token) =>
+        Delay is { } delay ? delay(wait, token) : Task.Delay(wait, Clock, token);
+
+    /// <summary>
+    /// True when <paramref name="events"/> (one step of send_keys or press_keys, or one character of type_text) press a key
+    /// that commonly closes the dialog it reaches (roadmap M7.14): Esc, Enter (not with Shift, which breaks a line), Alt+F4,
+    /// Ctrl+F4 or Ctrl+W. Real key presses only: a line break typed as a character does not press a dialog's button. The
+    /// modifiers are those the events press themselves, so an Enter under a Shift an earlier step holds down counts.
+    /// </summary>
+    internal static bool ClosesADialog(IReadOnlyList<InputEvent> events)
+    {
+        // Nearly every step is a letter: no chord is read for it
+        if (!events.Any(e => e.Kind == InputEventKind.VirtualKey &&
+                             e.Code is NativeEnums.VK_ESCAPE or NativeEnums.VK_RETURN or NativeEnums.VK_F4 or (ushort)'W'))
+        {
+            return false;
+        }
+
+        return SendKeysParser.KeyPresses(events.Where(e => e.Kind == InputEventKind.VirtualKey).ToList()).Any(press => press.Code switch
+        {
+            NativeEnums.VK_ESCAPE => true,
+            NativeEnums.VK_RETURN => (press.Modifiers & KeyModifiers.Shift) == 0,
+            NativeEnums.VK_F4 => (press.Modifiers & (KeyModifiers.Alt | KeyModifiers.Control)) != 0,
+            (ushort)'W' => (press.Modifiers & KeyModifiers.Control) != 0,
+            _ => false
+        });
+    }
+
+    /// <summary>
+    /// After a key that can close the window the keys go to (<see cref="ClosesADialog"/>), with more keys to send: waits
+    /// until another window is in front, at most <see cref="ReceiverCloseWait"/> less <paramref name="comingWait"/> (the
+    /// delay the call makes before the next key anyway) and at most <paramref name="budget"/> (what is left of
+    /// <see cref="ReceiverCloseWaitBudget"/>). Only for a receiving window that another window owns; an ordinary window is
+    /// not waited for. Returns how long it waited. The check before the next batch decides what the change means.
+    /// </summary>
+    private async Task<TimeSpan> WaitForReceiverToCloseAsync(InputGuardResult approved, TimeSpan comingWait, TimeSpan budget,
+        CancellationToken token)
+    {
+        if (!approved.ReceivingIsOwned)
+        {
+            return TimeSpan.Zero;
+        }
+
+        var limit = ReceiverCloseWait - comingWait;
+        limit = limit < budget ? limit : budget;
+        var elapsed = TimeSpan.Zero;
+        var start = Clock.GetTimestamp();
+        while (elapsed < limit && !_guard.ReceiverLeftFront(approved))
+        {
+            var left = limit - elapsed;
+            await WaitAsync(left < ReceiverClosePoll ? left : ReceiverClosePoll, token).ConfigureAwait(false);
+            elapsed = Clock.GetElapsedTime(start);
+        }
+
+        return elapsed;
+    }
+
+    /// <summary>
     /// How long a mouse call waits, at most, for the pointer to get to the point after its batch: Windows can move the pointer
     /// after SendInput has returned, so a pointer elsewhere is read again until then before the call reports CursorClamped.
     /// </summary>
@@ -683,7 +772,10 @@ public partial class InputSimulationService : IInputSimulationService
     /// Types <paramref name="characters"/> (one array of events per character) inside the input gate, after the guard
     /// approved the window: in batches of <see cref="TypeTextBatchSize"/> characters, or one character per batch with
     /// <paramref name="delayBetweenKeysMs"/>, with the window, the modifiers and the paste rule checked again right before
-    /// every batch. Reports how many characters went in when it stops part way, at the user's pause too.
+    /// every batch. A batch ends after a character that presses a key which can close a dialog (a line break pressed as
+    /// Enter, <see cref="ClosesADialog"/>), and a dialog that received it is given <see cref="ReceiverCloseWait"/> to close
+    /// before the check for the rest (roadmap M7.14). Reports how many characters went in when it stops part way, at the
+    /// user's pause too.
     /// </summary>
     private async Task<TypeTextResult> TypeCharactersAsync(List<InputEvent[]> characters, int delayBetweenKeysMs,
         InputGuardResult approved, InputCall call)
@@ -701,13 +793,14 @@ public partial class InputSimulationService : IInputSimulationService
     {
         var length = characters.Count;
         var charactersTyped = 0;
+        var waitedForReceiver = TimeSpan.Zero;
         try
         {
-            foreach (var batch in characters.Chunk(delayBetweenKeysMs == 0 ? TypeTextBatchSize : 1))
+            foreach (var (batch, closer) in TextBatches(characters, delayBetweenKeysMs == 0 ? TypeTextBatchSize : 1))
             {
                 if (charactersTyped > 0 && delayBetweenKeysMs > 0)
                 {
-                    await Task.Delay(delayBetweenKeysMs, call.Token).ConfigureAwait(false);
+                    await WaitAsync(TimeSpan.FromMilliseconds(delayBetweenKeysMs), call.Token).ConfigureAwait(false);
                 }
 
                 call.Token.ThrowIfCancellationRequested();
@@ -766,6 +859,13 @@ public partial class InputSimulationService : IInputSimulationService
                 }
 
                 charactersTyped += batch.Length;
+
+                // The Enter just typed may have closed the dialog it went to: the rest must not go to the window behind it
+                if (closer)
+                {
+                    waitedForReceiver += await WaitForReceiverToCloseAsync(approved, TimeSpan.FromMilliseconds(delayBetweenKeysMs),
+                        ReceiverCloseWaitBudget - waitedForReceiver, call.Token).ConfigureAwait(false);
+                }
             }
 
             return Finish(new TypeTextResult(Success: true, Length: length, CharactersTyped: charactersTyped), approved);
@@ -779,6 +879,26 @@ public partial class InputSimulationService : IInputSimulationService
         {
             return Finish(new TypeTextResult(false, length, charactersTyped,
                 TakeoverMessages.Interrupted(TypedSoFar(length, charactersTyped, approved)), InputErrorCode.UserInterrupted), approved);
+        }
+    }
+
+    /// <summary>
+    /// The batches of type_text: <paramref name="size"/> characters each, in order, and a batch ends early after a character
+    /// that presses a key which can close a dialog (<see cref="ClosesADialog"/>) when more characters follow: Closer says so.
+    /// </summary>
+    private static IEnumerable<(InputEvent[][] Characters, bool Closer)> TextBatches(List<InputEvent[]> characters, int size)
+    {
+        var batch = new List<InputEvent[]>(Math.Min(size, characters.Count));
+        for (var i = 0; i < characters.Count; i++)
+        {
+            batch.Add(characters[i]);
+            var last = i == characters.Count - 1;
+            var closer = !last && ClosesADialog(characters[i]);
+            if (closer || last || batch.Count == size)
+            {
+                yield return (batch.ToArray(), closer);
+                batch.Clear();
+            }
         }
     }
 
@@ -1113,7 +1233,10 @@ public partial class InputSimulationService : IInputSimulationService
     /// it (the window, the modifiers, the paste rule, then the user's pause), as type_text's are; the paste rule and the
     /// clipboard origin read a batch after the first with the modifiers an earlier batch holds down. With
     /// <paramref name="holdMs"/> a step's leading key-downs go first, and its key-ups follow that much later without a check
-    /// of their own (they only release what went down; the session releases them anyway if the call stops meanwhile). A
+    /// of their own (they only release what went down; the session releases them anyway if the call stops meanwhile).
+    /// After a batch that ends with a key which can close a dialog (<see cref="ClosesADialog"/>), a dialog that received it
+    /// is given <see cref="ReceiverCloseWait"/> to close before the check for the next batch, so that the keys after it do
+    /// not go to the window behind it (roadmap M7.14). A
     /// call that goes through carries <paramref name="report"/>: how the keys went out on the layout, and its warnings; a call
     /// that stops part way carries it for the events that went out before it stopped (issue #9), whole batches and the
     /// events SendInput inserted of a batch it cut short.
@@ -1134,6 +1257,7 @@ public partial class InputSimulationService : IInputSimulationService
         var batches = KeyBatches(spec, delayMs, holdMs, batchSize);
         var total = spec.Steps.Count;
         var keysSent = 0;
+        var waitedForReceiver = TimeSpan.Zero;
 
         // The events of the batches sent whole, so that a short SendInput count is told in steps of the whole call
         var eventsSent = 0;
@@ -1181,10 +1305,10 @@ public partial class InputSimulationService : IInputSimulationService
 
                 for (var b = 0; b < batches.Count; b++)
                 {
-                    var (batch, wait, release, steps) = batches[b];
+                    var (batch, wait, release, steps, closer) = batches[b];
                     if (wait > 0)
                     {
-                        await Task.Delay(wait, call.Token).ConfigureAwait(false);
+                        await WaitAsync(TimeSpan.FromMilliseconds(wait), call.Token).ConfigureAwait(false);
                     }
 
                     call.Token.ThrowIfCancellationRequested();
@@ -1264,6 +1388,14 @@ public partial class InputSimulationService : IInputSimulationService
 
                     eventsSent += batch.Count;
                     keysSent += steps;
+
+                    // The key just sent (Esc, Enter) may have closed the dialog it went to, a little after SendInput returned:
+                    // the keys after it must not go to the window behind it. The check before the next batch sees the change.
+                    if (closer)
+                    {
+                        waitedForReceiver += await WaitForReceiverToCloseAsync(approved, TimeSpan.FromMilliseconds(batches[b + 1].Wait),
+                            ReceiverCloseWaitBudget - waitedForReceiver, call.Token).ConfigureAwait(false);
+                    }
                 }
 
                 return held.Apply(Finish(report.ApplyTo(new SendKeysResult(Success: true, Keys: keys) { KeysSent = keysSent }, eventsSent), approved));
@@ -1377,8 +1509,10 @@ public partial class InputSimulationService : IInputSimulationService
                 $"most {MaxPressKeysDurationMs} ms, because every other input call waits for it.", nameof(holdMs));
         }
 
-        // At most MaxPresses presses: without waits they all go in one batch
-        return await SendStepsAsync(keys.Text, spec, target, releaseHeldModifiers, delayBetweenMs, holdMs, batchSize: int.MaxValue,
+        // Every press is a batch of its own, also without waits, so that the window in front is checked before each one
+        // (roadmap M7.14): a press can close the window, or bring another to the front, and the presses after it would
+        // go there. A chord is one press and is never split.
+        return await SendStepsAsync(keys.Text, spec, target, releaseHeldModifiers, delayBetweenMs, holdMs, batchSize: 1,
             ReportKeys(spec, layout, pressKeys: true), cancellationToken).ConfigureAwait(false);
     }
 
@@ -1387,25 +1521,30 @@ public partial class InputSimulationService : IInputSimulationService
     /// hold at most <paramref name="batchSize"/> key-downs (every key going down, a modifier's included; a step with more is a
     /// batch of its own); otherwise each step, after <paramref name="delayMs"/> (not before the first), split with
     /// <paramref name="holdMs"/> into its leading key-downs and, that much later, the rest (a release batch, which
-    /// <see cref="SendStepsAsync"/> does not check again). Each batch says how many steps it completes.
+    /// <see cref="SendStepsAsync"/> does not check again). Each batch says how many steps it completes. A batch also ends
+    /// after a step that presses a key which can close a dialog (<see cref="ClosesADialog"/>) when more steps follow, and
+    /// says so (Closer): the window in front is checked again before the keys after it (roadmap M7.14).
     /// </summary>
-    private static List<(IReadOnlyList<InputEvent> Events, int Wait, bool Release, int Steps)> KeyBatches(KeySpec spec, int delayMs,
-        int holdMs, int batchSize)
+    private static List<(IReadOnlyList<InputEvent> Events, int Wait, bool Release, int Steps, bool Closer)> KeyBatches(KeySpec spec,
+        int delayMs, int holdMs, int batchSize)
     {
-        var batches = new List<(IReadOnlyList<InputEvent> Events, int Wait, bool Release, int Steps)>();
+        var batches = new List<(IReadOnlyList<InputEvent> Events, int Wait, bool Release, int Steps, bool Closer)>();
+        var count = spec.Steps.Count;
         if (delayMs == 0 && holdMs == 0)
         {
             var events = new List<InputEvent>();
             var steps = 0;
             var downs = 0;
-            foreach (var step in spec.Steps)
+            for (var i = 0; i < count; i++)
             {
+                var step = spec.Steps[i];
+
                 // Every key going down, a modifier's included: a modifier down without a key press ({SHIFT down}, or a tap
                 // split across two steps) still counts, so no run of them goes out in one unchecked batch
                 var stepDowns = step.Count(e => e.Kind != InputEventKind.Mouse && (e.Flags & NativeEnums.KEYEVENTF_KEYUP) == 0);
                 if (steps > 0 && downs + stepDowns > batchSize)
                 {
-                    batches.Add((events, 0, false, steps));
+                    batches.Add((events, 0, false, steps, false));
                     events = new List<InputEvent>();
                     steps = 0;
                     downs = 0;
@@ -1414,29 +1553,38 @@ public partial class InputSimulationService : IInputSimulationService
                 events.AddRange(step);
                 steps++;
                 downs += stepDowns;
+
+                if (i < count - 1 && ClosesADialog(step))
+                {
+                    batches.Add((events, 0, false, steps, true));
+                    events = new List<InputEvent>();
+                    steps = 0;
+                    downs = 0;
+                }
             }
 
             if (steps > 0)
             {
-                batches.Add((events, 0, false, steps));
+                batches.Add((events, 0, false, steps, false));
             }
 
             return batches;
         }
 
-        for (var i = 0; i < spec.Steps.Count; i++)
+        for (var i = 0; i < count; i++)
         {
             var step = spec.Steps[i];
             var wait = i == 0 ? 0 : delayMs;
+            var closer = i < count - 1 && ClosesADialog(step);
             var downs = holdMs == 0 ? step.Count : step.TakeWhile(e => (e.Flags & NativeEnums.KEYEVENTF_KEYUP) == 0).Count();
             if (downs == step.Count || downs == 0)
             {
-                batches.Add((step, wait, false, 1));
+                batches.Add((step, wait, false, 1, closer));
                 continue;
             }
 
-            batches.Add((step.Take(downs).ToList(), wait, false, 0));
-            batches.Add((step.Skip(downs).ToList(), holdMs, true, 1));
+            batches.Add((step.Take(downs).ToList(), wait, false, 0, false));
+            batches.Add((step.Skip(downs).ToList(), holdMs, true, 1, closer));
         }
 
         return batches;
