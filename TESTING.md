@@ -2551,8 +2551,11 @@ never with keystrokes; windows are moved only with set_window_bounds (`x` and `y
 - **The tab the window shows** (3.0.0 review: of several tabs with the window's title, the one whose
   `document.visibilityState`, read in an isolated world, is `visible`). In one window of A, a shown tab titled `Inbox`
   and, behind it, a tab whose page sets `document.title` to a longer title that the window's caption also starts with
-  (Chrome: the whole caption, `Inbox - Google Chrome`; Edge, whose caption carries the profile: `Inbox - <profile
-  name>`): get_browser_url and
+  (Chrome: the whole caption, `Inbox - Google Chrome`; Edge, whose caption counts the window's other tabs before the
+  profile, as in `Inbox and 2 more pages - <profile name> - Microsoft Edge`: `Inbox and 2 more pages`, with three tabs
+  in the window. Read the caption first and check that it starts with the background tab's title. On Edge
+  `Inbox - <profile name>` is not such a title: only `Inbox` matches, so the reads succeed without the tie-break, also
+  minimized; seen on Edge 160): get_browser_url and
   get_browser_content with `requireCdp: true` and no `targetId`, browser_type without `targetId` (server with
   `HELMSMAN_TOOLSETS=+browser-actions`) and list_tabs' `shownTargetId` all name the shown `Inbox` tab. A shown tab titled
   `GitHub - Pull requests` beside a background tab titled `GitHub` still reads the shown one. With the window
@@ -2595,8 +2598,10 @@ of the user's browser: the refusals of the user's browser are covered by the fak
 - **Placement.** Launch with `placement: {"snap": "left_half"}`: `placement.finalBounds` is the left half of the monitor's
   work area and the window is there. A `reuseIfRunning` launch with `placement: {"snap": "right_half"}` moves the reused
   window to the right half.
-- **Cancelled launch.** With a client that can cancel a call (`notifications/cancelled` about 1 second after
-  launch_browser_with_debug starts), record the process IDs before; after the cancellation, list_processes with
+- **Cancelled launch.** With a client that can cancel a call (`notifications/cancelled` about 0.2 seconds after
+  launch_browser_with_debug starts: a launch can finish in under a second, and a cancellation that comes after the
+  reply cancels nothing, so a reply with `success: true` means the step was not exercised and its browser must be
+  closed), record the process IDs before; after the cancellation, the call gets no reply, list_processes with
   `includeWindowless: true` lists no new `msedge` process with the launch's profile, and no folder was left under
   `%TEMP%\Helmsman\browser-debug\`. If the client cannot cancel a call, skip it and record that. Since the
   3.0.0 review a cancelled launch ends only the browser and its own helpers (the same .exe, a `--type` switch, the
