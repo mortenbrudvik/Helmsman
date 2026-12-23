@@ -8,7 +8,9 @@ namespace Helmsman.Tests.Contract;
 /// <summary>
 /// Contract: kill_process, close_windows_batch, close_application and close_debug_browser (roadmap M5.4) ask the user, not the model, to confirm (roadmap M2.10, M2.5) when the MCP
 /// client can ask (elicitation), with the names, PIDs and titles of what would be closed, and fall back to their confirm
-/// argument when it cannot. The question is asked before the input gate is taken: a user who takes minutes to answer must
+/// argument when it cannot. close_debug_browser asks nothing about a browser this server started with a temporary profile
+/// (M7.15). Every question ends with what its checkbox means, and a question submitted with the box unticked is a no
+/// whose reason says so (M7.15). The question is asked before the input gate is taken: a user who takes minutes to answer must
 /// not hold up every input and window call (the wave-A review's hazard). Both protocol paths are covered: the SDK
 /// client's default revision, where elicitation is a multi-round-trip request, and the initialize handshake of today's
 /// stdio clients. The services are mocks (ContractServices); nothing is closed or killed.
@@ -206,11 +208,30 @@ public sealed class UserConfirmationContractTests : IDisposable
     private static IReadOnlyDictionary<string, object?> CloseDebugBrowserArguments(bool confirm) =>
         new Dictionary<string, object?> { ["processId"] = ContractServices.TypicalDebugBrowser.ProcessId, ["confirm"] = confirm };
 
+    /// <summary>
+    /// The debug browser the call names is <paramref name="browser"/>, not the typical one, which this server started
+    /// with a temporary profile and so closes without a question (M7.15).
+    /// </summary>
+    private void TheDebugBrowserIs(DebugBrowserCloseTarget browser) =>
+        _services.DebugBrowsers.Setup(d => d.CheckClose(It.IsAny<int?>(), It.IsAny<int?>(), It.IsAny<bool>()))
+            .Returns(new DebugBrowserCloseCheck(browser, null));
+
+    /// <summary>A debug browser of an earlier server run: known only by its command line, with a temporary profile in the server's folder.</summary>
+    private static readonly DebugBrowserCloseTarget EarlierRunsDebugBrowser = ContractServices.TypicalDebugBrowser with { StartedByServer = false };
+
+    /// <summary>A debug browser this server started with the named profile "work", which is kept: it may hold the user's sign-ins.</summary>
+    private static readonly DebugBrowserCloseTarget NamedProfileDebugBrowser = ContractServices.TypicalDebugBrowser with
+    {
+        UserDataDir = @"C:\Users\user\AppData\Local\Helmsman\browser-profiles\work", ProfileKind = DebugProfileKind.Named, DeletesProfile = false
+    };
+
     [Theory]
     [MemberData(nameof(Revisions))]
     public async Task CloseDebugBrowser_AsksTheUser_OutsideTheGate_AndClosesOnlyAfterTheirYes(string? revision)
     {
-        // Arrange - Browser.close and an end run inside the gate (each through the gate entry the tool hands the lifecycle)
+        // Arrange - a browser of an earlier server run. Browser.close and an end run inside the gate (each through the gate
+        // entry the tool hands the lifecycle)
+        TheDebugBrowserIs(EarlierRunsDebugBrowser);
         bool? gateHeldDuringTheClose = null;
         _services.Windows.Setup(w => w.FindWindows(It.Is<WindowQuery>(q => q.ProcessId == ContractServices.TypicalDebugBrowser.ProcessId)))
             .Returns([TypicalDesktop.Notepad with { Title = "Example Domain - Google Chrome", ProcessName = "chrome" }]);
@@ -233,10 +254,45 @@ public sealed class UserConfirmationContractTests : IDisposable
         // Assert
         result.IsError.Should().NotBe(true, Payload(result).ToString());
         _questions.Should().ContainSingle().Which.Should()
-            .Contain("close the debug browser it started: 'chrome' (PID 31337)").And.Contain("'Example Domain - Google Chrome'")
-            .And.Contain("temporary profile is deleted");
+            .Contain("close the debug browser with a profile in this server's folder: 'chrome' (PID 31337)")
+            .And.Contain("'Example Domain - Google Chrome'").And.Contain("temporary profile is deleted");
         _gateWasFreeDuringTheQuestion.Should().BeTrue("a question must never hold the input gate");
         gateHeldDuringTheClose.Should().BeTrue();
+    }
+
+    [Theory]
+    [MemberData(nameof(Revisions))]
+    public async Task CloseDebugBrowser_OfABrowserThisServerStartedWithATemporaryProfile_ClosesWithoutAskingTheUser(string? revision)
+    {
+        // Arrange - the typical debug browser: this server started it, with a new, empty profile that the close deletes.
+        // A user who was asked would say no here
+        await using var server = await StartAsync(revision, _ => Answer("decline"));
+
+        // Act - without the model's confirm
+        var result = await server.CallToolAsync("close_debug_browser", CloseDebugBrowserArguments(confirm: false));
+
+        // Assert
+        result.IsError.Should().NotBe(true, Payload(result).ToString());
+        Payload(result).GetProperty("success").GetBoolean().Should().BeTrue();
+        _questions.Should().BeEmpty("nothing of the user's is in a browser the server started with a throwaway profile");
+        _services.DebugBrowsers.Verify(d => d.CloseAsync(ContractServices.TypicalDebugBrowser, It.IsAny<TimeSpan>(),
+            It.IsAny<Func<CancellationToken, Task<IDisposable>>>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task CloseDebugBrowser_OfABrowserThisServerStartedWithANamedProfile_StillAsksTheUser()
+    {
+        // Arrange
+        TheDebugBrowserIs(NamedProfileDebugBrowser);
+        await using var server = await StartAsync(null, _ => Answer("accept", confirm: true));
+
+        // Act
+        var result = await server.CallToolAsync("close_debug_browser", CloseDebugBrowserArguments(confirm: false));
+
+        // Assert
+        result.IsError.Should().NotBe(true, Payload(result).ToString());
+        _questions.Should().ContainSingle().Which.Should()
+            .Contain("close the debug browser it started: 'chrome' (PID 31337)").And.Contain("named profile 'work' is kept");
     }
 
     [Theory]
@@ -245,6 +301,7 @@ public sealed class UserConfirmationContractTests : IDisposable
     public async Task CloseDebugBrowser_TheUserDoesNotConfirm_IsConfirmationDeclined_AndNothingIsClosed(string action, bool? confirm)
     {
         // Arrange
+        TheDebugBrowserIs(NamedProfileDebugBrowser);
         await using var server = await StartAsync(null, _ => Answer(action, confirm));
 
         // Act - even with the model's confirm=true
@@ -253,8 +310,28 @@ public sealed class UserConfirmationContractTests : IDisposable
         // Assert
         result.IsError.Should().BeTrue();
         Payload(result).GetProperty("errorCode").GetString().Should().Be(nameof(ProcessErrorCode.ConfirmationDeclined));
+        _questions.Should().ContainSingle();
         _services.DebugBrowsers.Verify(d => d.CloseAsync(It.IsAny<DebugBrowserCloseTarget>(), It.IsAny<TimeSpan>(),
             It.IsAny<Func<CancellationToken, Task<IDisposable>>>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task CloseDebugBrowser_OnAClientThatCannotAsk_NeedsConfirmForEveryBrowserButItsOwnTemporaryOne()
+    {
+        // Arrange - no elicitation handler: the client does not advertise elicitation
+        await using var server = await StartAsync(null, answer: null);
+
+        // Act - the typical browser (this server's, temporary profile), then one of an earlier run, both without confirm
+        var own = await server.CallToolAsync("close_debug_browser", CloseDebugBrowserArguments(confirm: false));
+        TheDebugBrowserIs(EarlierRunsDebugBrowser);
+        var earlier = await server.CallToolAsync("close_debug_browser", CloseDebugBrowserArguments(confirm: false));
+
+        // Assert
+        own.IsError.Should().NotBe(true, Payload(own).ToString());
+        earlier.IsError.Should().BeTrue();
+        Payload(earlier).GetProperty("errorCode").GetString().Should().Be(nameof(ProcessErrorCode.ConfirmationRequired));
+        _services.DebugBrowsers.Verify(d => d.CloseAsync(It.IsAny<DebugBrowserCloseTarget>(), It.IsAny<TimeSpan>(),
+            It.IsAny<Func<CancellationToken, Task<IDisposable>>>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -271,6 +348,70 @@ public sealed class UserConfirmationContractTests : IDisposable
         // Assert
         Payload(result).GetProperty("errorCode").GetString().Should().Be(nameof(BrowserErrorCode.NotADebugBrowser));
         _questions.Should().BeEmpty("the user is not asked about something that is refused anyway");
+    }
+
+    #endregion
+
+    #region what the checkbox means (M7.15)
+
+    [Theory]
+    [MemberData(nameof(Revisions))]
+    public async Task EveryQuestion_EndsWithWhatItsCheckboxMeans(string? revision)
+    {
+        // Arrange - the box starts unticked, and a question that ends "Allow it?" does not say that submitting it so is a no
+        string? title = null;
+        bool? ticked = null;
+        await using var server = await StartAsync(revision, request =>
+        {
+            var box = (ElicitRequestParams.BooleanSchema)request.RequestedSchema!.Properties[UserConfirmation.ConfirmField];
+            title = box.Title;
+            ticked = box.Default;
+            return Answer("decline");
+        });
+
+        // Act
+        await server.CallToolAsync("kill_process", KillArguments(confirm: false));
+
+        // Assert
+        var question = _questions.Should().ContainSingle().Subject;
+        title.Should().Be("Terminate the process");
+        ticked.Should().BeFalse("the user ticks the box themselves");
+        question.Should().Contain("Allow it?", "the tool's own question stays").And.EndWith(
+            "\n\nTo allow it, tick 'Terminate the process' and submit. Submitting with it unticked, or declining, stops it.");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(null)]
+    public async Task AQuestionSubmittedWithTheBoxUnticked_IsStillANo_AndTheReasonSaysWhy(bool? confirm)
+    {
+        // Arrange - the user submits the form as it was shown: the box unticked, or (some clients) no value at all
+        await using var server = await StartAsync(null, _ => Answer("accept", confirm));
+
+        // Act - even with the model's confirm=true
+        var result = await server.CallToolAsync("kill_process", KillArguments(confirm: true));
+
+        // Assert - no, as before; the agent can now tell the user what happened
+        result.IsError.Should().BeTrue();
+        var payload = Payload(result);
+        payload.GetProperty("errorCode").GetString().Should().Be(nameof(ProcessErrorCode.ConfirmationDeclined));
+        payload.GetProperty("error").GetString().Should().StartWith(
+            "The user did not confirm: the question was submitted with 'Terminate the process' unticked, which counts as no. " +
+            "If they meant yes, they must tick it before they submit. Nothing was done");
+        _services.Processes.Verify(p => p.KillProcessAsync(It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<KillSafeguards?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("decline", "The user declined the question.")]
+    [InlineData("cancel", "The user dismissed the question.")]
+    public async Task AQuestionTheUserDeclinesOrDismisses_KeepsItsReason(string action, string reason)
+    {
+        await using var server = await StartAsync(null, _ => Answer(action));
+
+        var result = await server.CallToolAsync("kill_process", KillArguments(confirm: true));
+
+        Payload(result).GetProperty("error").GetString().Should().StartWith($"{reason} Nothing was done").And.NotContain("unticked");
     }
 
     #endregion
@@ -440,7 +581,7 @@ public sealed class UserConfirmationContractTests : IDisposable
             question.Should().Contain("…'");
         }
 
-        _questions[0].Split('\n').Should().HaveCount(4 + 2, "one line per window, the heading and 'Allow it?'");
+        _questions[0].Split('\n').Should().HaveCount(4 + 2 + 2, "one line per window, the heading and 'Allow it?', then an empty line and what the checkbox means");
     }
 
     [Fact]

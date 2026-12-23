@@ -176,11 +176,13 @@ public class ToolPayloadBudgetTests
     /// extension is finalPath with a warning, and which replace prompt is handed back (+38);
     /// still 67,975 tokens, 271,898 bytes after it said that a save's path is typed and an open's set through the Value
     /// pattern (the M7.9 follow-up, 2 bytes less);
+    /// then 68,005 tokens, 272,017 bytes after close_debug_browser's description and its confirm said that a browser this
+    /// server started with a temporary profile needs no confirmation (backlog M7.15, +30);
     /// DefaultToolListTokenBudget measures the tools served by default), so every addition to the surface is a decision. When a change
     /// adds to the surface on purpose, raise it in the same change by what the failure message measures; when a change
     /// trims descriptions, lower it.
     /// </summary>
-    public const int ToolListTokenBudget = 67_975;
+    public const int ToolListTokenBudget = 68_005;
 
     /// <summary>
     /// The token budget of the default tools/list (roadmap M6.1): the tools a server started without HELMSMAN_TOOLSETS,
@@ -216,11 +218,12 @@ public class ToolPayloadBudgetTests
     /// then 57,629 tokens (230,514 bytes) after its tool's code for a value outside a list in run_steps' description, as for ToolListTokenBudget (+20);
     /// then 57,770 tokens (231,078 bytes) with both, merged, after the dialog of the window's application in the keyboard windowHandle description, as for ToolListTokenBudget (+141);
     /// then 57,874 tokens (231,493 bytes) with the three, merged, after file_dialog's read-back, typed path and failed saves (+65) and that change's review (+39), as for ToolListTokenBudget;
-    /// then 57,873 tokens (231,491 bytes) after a save's typed path in file_dialog's description, as for ToolListTokenBudget (-1).
+    /// then 57,873 tokens (231,491 bytes) after a save's typed path in file_dialog's description, as for ToolListTokenBudget (-1);
+    /// then 57,903 tokens (231,610 bytes) after no confirmation for the server's own temporary-profile browser in close_debug_browser's description, as for ToolListTokenBudget (+30).
     /// A tool in a toolset that is off by default never moves it; a change to the default
     /// surface raises it by what the failure message measures, in the same change, or lowers it.
     /// </summary>
-    public const int DefaultToolListTokenBudget = 57_873;
+    public const int DefaultToolListTokenBudget = 57_903;
 
     /// <summary>
     /// The token budget of the tools/list a server started with HELMSMAN_TOOLSETS=lean serves: the small surface for agents

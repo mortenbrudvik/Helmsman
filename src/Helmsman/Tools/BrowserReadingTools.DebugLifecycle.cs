@@ -63,9 +63,10 @@ public partial class BrowserReadingTools
     [McpServerTool(Name = "close_debug_browser", Title = "Close Debug Browser", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Close a debug browser launch_browser_with_debug started (processId or cdpPort) and delete its temporary profile. " +
                  "Only a browser this server started, or whose command line shows a DevTools port and a profile in the server's own folders, " +
-                 "is closed; any other is NotADebugBrowser, so the user's own browser is never closed. The user confirms when the client can " +
-                 "ask (ConfirmationDeclined); otherwise confirm=true is required (ConfirmationRequired). Sends Browser.close, waits up to " +
-                 "timeoutMs, then ends what is left. A named profile is kept unless deleteProfile=true; a userDataDir is never deleted. " +
+                 "is closed; any other is NotADebugBrowser, so the user's own browser is never closed. Unless this server started the browser " +
+                 "with a temporary profile, the user confirms when the client can ask (ConfirmationDeclined); otherwise confirm=true is " +
+                 "required (ConfirmationRequired). Sends Browser.close, waits up to timeoutMs, then ends what is left. A named profile is " +
+                 "kept unless deleteProfile=true; a userDataDir is never deleted. " +
                  "An unreadable process list closes nothing (ProcessTreeUnreadable: try again).")]
     public async Task<CloseDebugBrowserResultDto> CloseDebugBrowser(
         [Description("The processId launch_browser_with_debug returned.")]
@@ -74,7 +75,7 @@ public partial class BrowserReadingTools
         int? cdpPort = null,
         [Description("Also delete a named profile (its sign-ins). Default false.")]
         bool deleteProfile = false,
-        [Description("Required when the client cannot ask the user.")]
+        [Description("Required when the client cannot ask the user, unless this server started the browser with a temporary profile.")]
         bool confirm = false,
         [Description("Wait for the exit after Browser.close before ending it (1000-30000 ms, default 5000).")]
         int timeoutMs = 5000,
@@ -115,7 +116,12 @@ public partial class BrowserReadingTools
             return ToDto(check.Refusal!);
         }
 
-        if (UserConfirmation.CanAsk(server))
+        // No question and no confirm for a browser this server process started itself with a new, empty profile that is
+        // deleted on close: nothing of the user's is in it, launch_browser_with_debug already ends such a browser on its
+        // own failure paths, and close_window on its windows needs no confirmation (M7.15). A named profile, a
+        // userDataDir, and a browser this process did not start (an earlier run's) are confirmed as before.
+        var ownThrowaway = target.StartedByServer && target.ProfileKind == DebugProfileKind.Temporary;
+        if (!ownThrowaway && UserConfirmation.CanAsk(server))
         {
             // Asked before the input gate is taken: a user who takes minutes to answer must not hold up every input call
             var answer = await UserConfirmation.AskAsync(
@@ -127,7 +133,7 @@ public partial class BrowserReadingTools
                     nameof(ProcessErrorCode.ConfirmationDeclined), target.UserDataDir, target.ProfileKind.ToWireName()));
             }
         }
-        else if (!confirm)
+        else if (!ownThrowaway && !confirm)
         {
             return ToDto(new DebugBrowserCloseResult(false, target.ProcessId,
                 $"Closing the browser (processId {target.ProcessId}) needs confirm=true. Nothing was closed.",

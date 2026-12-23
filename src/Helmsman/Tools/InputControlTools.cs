@@ -23,6 +23,9 @@ public class InputControlTools
     /// <summary>The name of the yes/no field in the confirmation question.</summary>
     public const string ResumeField = "resume";
 
+    /// <summary>The title of that field, a checkbox that starts unticked. The question and the error for an unticked answer name it.</summary>
+    public const string ResumeTitle = "Resume input";
+
     private readonly IInputSession _session;
     private readonly IPauseHotkey _hotkey;
     private readonly TimeSpan _answerTimeout;
@@ -205,15 +208,17 @@ public class InputControlTools
         }
         var question = new ElicitRequestParams
         {
+            // The last paragraph says what the box means: it starts unticked, and submitting it so is a no (M7.15)
             Message = $"The AI agent asks to resume keyboard and mouse input. {pausedBy}{everyServer}{afterResume} Resume only if you " +
-                      "want the agent to send input to your desktop again.",
+                      "want the agent to send input to your desktop again.\n\n" +
+                      $"To resume, tick '{ResumeTitle}' and submit. Submitting with it unticked, or declining, leaves input paused.",
             RequestedSchema = new ElicitRequestParams.RequestSchema
             {
                 Properties = new Dictionary<string, ElicitRequestParams.PrimitiveSchemaDefinition>
                 {
                     [ResumeField] = new ElicitRequestParams.BooleanSchema
                     {
-                        Title = "Resume input",
+                        Title = ResumeTitle,
                         Description = "Let the agent send keyboard and mouse input again",
                         Default = false
                     }
@@ -262,7 +267,8 @@ public class InputControlTools
         if (!Confirmed(answer))
         {
             return Declined(answer.IsAccepted
-                ? "The user did not confirm the resume. Input stays paused; ask the user what to do."
+                ? $"The user did not confirm the resume: the question was submitted with '{ResumeTitle}' unticked, which counts as " +
+                  "no. If they meant yes, they must tick it before they submit. Input stays paused; ask the user what to do."
                 : $"The user {(answer.Action == "decline" ? "declined" : "dismissed")} the resume. Input stays paused; ask the user what to do.");
         }
 

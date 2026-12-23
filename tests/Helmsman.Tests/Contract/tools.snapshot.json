@@ -1878,7 +1878,7 @@
     {
       "name": "close_debug_browser",
       "title": "Close Debug Browser",
-      "description": "Close a debug browser launch_browser_with_debug started (processId or cdpPort) and delete its temporary profile. Only a browser this server started, or whose command line shows a DevTools port and a profile in the server's own folders, is closed; any other is NotADebugBrowser, so the user's own browser is never closed. The user confirms when the client can ask (ConfirmationDeclined); otherwise confirm=true is required (ConfirmationRequired). Sends Browser.close, waits up to timeoutMs, then ends what is left. A named profile is kept unless deleteProfile=true; a userDataDir is never deleted. An unreadable process list closes nothing (ProcessTreeUnreadable: try again).",
+      "description": "Close a debug browser launch_browser_with_debug started (processId or cdpPort) and delete its temporary profile. Only a browser this server started, or whose command line shows a DevTools port and a profile in the server's own folders, is closed; any other is NotADebugBrowser, so the user's own browser is never closed. Unless this server started the browser with a temporary profile, the user confirms when the client can ask (ConfirmationDeclined); otherwise confirm=true is required (ConfirmationRequired). Sends Browser.close, waits up to timeoutMs, then ends what is left. A named profile is kept unless deleteProfile=true; a userDataDir is never deleted. An unreadable process list closes nothing (ProcessTreeUnreadable: try again).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1904,7 +1904,7 @@
             "default": false
           },
           "confirm": {
-            "description": "Required when the client cannot ask the user.",
+            "description": "Required when the client cannot ask the user, unless this server started the browser with a temporary profile.",
             "type": "boolean",
             "default": false
           },

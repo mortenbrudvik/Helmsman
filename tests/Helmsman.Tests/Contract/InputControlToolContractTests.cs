@@ -403,14 +403,19 @@ public sealed class InputControlToolContractTests : IDisposable
             .Should().BeOfType<ElicitRequestParams.BooleanSchema>().Subject;
         field.Default.Should().BeFalse();
         _question.RequestedSchema.Required.Should().Equal(InputControlTools.ResumeField);
+
+        // and what the box means, since it starts unticked (M7.15)
+        field.Title.Should().Be("Resume input");
+        _question.Message.Should().EndWith(
+            "\n\nTo resume, tick 'Resume input' and submit. Submitting with it unticked, or declining, leaves input paused.");
     }
 
     [Theory]
-    [InlineData("accept", false)] // the form was submitted, but the box was not ticked
-    [InlineData("accept", null)]
-    [InlineData("decline", null)]
-    [InlineData("cancel", null)]
-    public async Task ResumeInput_TheUserDoesNotConfirm_StaysPaused(string action, bool? resume)
+    [InlineData("accept", false, "did not confirm the resume: the question was submitted with 'Resume input' unticked, which counts as no. If they meant yes, they must tick it before they submit.")] // the form was submitted, but the box was not ticked
+    [InlineData("accept", null, "did not confirm the resume: the question was submitted with 'Resume input' unticked")]
+    [InlineData("decline", null, "The user declined the resume.")]
+    [InlineData("cancel", null, "The user dismissed the resume.")]
+    public async Task ResumeInput_TheUserDoesNotConfirm_StaysPaused_AndTheErrorSaysWhatTheyDid(string action, bool? resume, string reason)
     {
         _session.Pause(InputControlSources.Hotkey);
         await using var server = await StartAsync(answer: (_, _) => Answer(action, resume));
@@ -419,6 +424,11 @@ public sealed class InputControlToolContractTests : IDisposable
 
         result.GetProperty("success").GetBoolean().Should().BeFalse();
         result.GetProperty("errorCode").GetString().Should().Be(nameof(InputErrorCode.ResumeDeclined));
+        result.GetProperty("error").GetString().Should().Contain(reason).And.EndWith("Input stays paused; ask the user what to do.");
+        if (action != "accept")
+        {
+            result.GetProperty("error").GetString().Should().NotContain("unticked");
+        }
         _session.IsPaused.Should().BeTrue();
         _questions.Should().Be(1);
     }

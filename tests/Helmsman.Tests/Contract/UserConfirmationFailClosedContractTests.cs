@@ -201,7 +201,10 @@ public sealed class UserConfirmationFailClosedContractTests : IDisposable
     [MemberData(nameof(Failures))]
     public async Task CloseDebugBrowser_TheQuestionFails_IsConfirmationDeclined_AndNothingIsClosed(Failure failure, string? revision)
     {
-        // Arrange
+        // Arrange - a browser of an earlier server run: the user is asked about every debug browser but one this server
+        // started with a temporary profile (M7.15), which the typical one is
+        _services.DebugBrowsers.Setup(d => d.CheckClose(It.IsAny<int?>(), It.IsAny<int?>(), It.IsAny<bool>()))
+            .Returns(new DebugBrowserCloseCheck(ContractServices.TypicalDebugBrowser with { StartedByServer = false }, null));
         var tools = new BrowserReadingTools(_services.Browser.Object, _services.Processes.Object, _services.Session, _services.Windows.Object,
             _services.DebugBrowsers.Object, _services.Placement.Object, _services.Monitors.Object, AnswerTimeout);
         await using var server = await StartAsync(failure, revision, builder => builder.WithServerTools(tools));

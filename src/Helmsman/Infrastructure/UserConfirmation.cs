@@ -38,6 +38,9 @@ public static class UserConfirmation
     /// Shows <paramref name="message"/> to the user with a "confirm" checkbox labelled <paramref name="title"/>, and
     /// waits up to <paramref name="timeout"/> for the answer. Anything but an accepted, ticked answer is not a
     /// confirmation, including a client that fails to ask. Cancelling the call cancels the question.
+    /// The question ends with how to answer it (<see cref="HowToAnswer"/>), and the reason for a question submitted
+    /// with the box unticked says so (<see cref="NotTickedReason"/>): a user who meant yes and only submitted got
+    /// "did not confirm" with no way to tell why (M7.15).
     /// </summary>
     /// <exception cref="OperationCanceledException">The call was cancelled.</exception>
     public static async Task<ConfirmationAnswer> AskAsync(
@@ -47,7 +50,7 @@ public static class UserConfirmation
 
         var question = new ElicitRequestParams
         {
-            Message = message,
+            Message = $"{message}\n\n{HowToAnswer(title)}",
             RequestedSchema = new ElicitRequestParams.RequestSchema
             {
                 Properties = new Dictionary<string, ElicitRequestParams.PrimitiveSchemaDefinition>
@@ -91,9 +94,24 @@ public static class UserConfirmation
         }
 
         return new ConfirmationAnswer(false, answer.IsAccepted
-            ? "The user did not confirm."
+            ? NotTickedReason(title)
             : $"The user {(answer.Action == "decline" ? "declined" : "dismissed")} the question.");
     }
+
+    /// <summary>
+    /// The last paragraph of every question: what the checkbox labelled <paramref name="title"/> means. The box starts
+    /// unticked, so submitting the form as it is shown is a no; a question that ends "Allow it?" does not say that.
+    /// </summary>
+    public static string HowToAnswer(string title) =>
+        $"To allow it, tick '{title}' and submit. Submitting with it unticked, or declining, stops it.";
+
+    /// <summary>
+    /// Why a question the user submitted without ticking the checkbox labelled <paramref name="title"/> is no
+    /// confirmation. It is still a no: only a ticked box is a yes.
+    /// </summary>
+    public static string NotTickedReason(string title) =>
+        $"The user did not confirm: the question was submitted with '{title}' unticked, which counts as no. " +
+        "If they meant yes, they must tick it before they submit.";
 
     /// <summary>
     /// Why a question that got no answer within <paramref name="timeout"/> is no confirmation, with the wait in seconds below

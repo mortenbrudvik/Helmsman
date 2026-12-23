@@ -2581,18 +2581,19 @@ of the user's browser: the refusals of the user's browser are covered by the fak
 
 - **Close a temporary-profile browser.** Launch without `profile` or `userDataDir`: `userDataDir` is under
   `%TEMP%\Helmsman\browser-debug\` with a 32-hex-digit name. close_debug_browser with its `processId`
-  (answer the question when the client asks; otherwise `confirm: true`) returns `success: true`, `closedGracefully: true`,
+  (no question and no `confirm`, since roadmap M7.15: this server started it with a temporary profile) returns `success: true`, `closedGracefully: true`,
   `forced: false`, `exited: true` and `profileDeleted: true`; list_processes with `includeWindowless: true` lists none of
   the processes of that tree, the folder is gone, and the user's browser process IDs are unchanged. Record how long the
   call took. Repeat with only `cdpPort`.
 - **Refusals on the check's own processes.** close_debug_browser with the process ID of a renderer of the check's debug
   browser (a child `msedge.exe` whose command line has `--type=renderer`) returns `NotADebugBrowser` and the browser
-  keeps running; so does the process ID of the check's own HttpListener process. Without `confirm` on a client that
-  cannot ask: `ConfirmationRequired`, nothing closed.
+  keeps running; so does the process ID of the check's own HttpListener process. A browser with a named profile, without
+  `confirm` on a client that cannot ask: `ConfirmationRequired`, nothing closed.
 - **Named profile and reuse.** Launch with `profile` and a 127.0.0.1 page that stores a value in `localStorage`. A second
   launch with the same `profile` returns `DebugLaunchFailed` with nothing started; with `reuseIfRunning: true` it returns
   `launchStatus: "alreadyRunning"` with the same `processId` and `cdpPort`, `cdpReady: true`, and a `warning` that the
-  url was not opened, within about a second. close_debug_browser without `deleteProfile` keeps the folder
+  url was not opened, within about a second. close_debug_browser without `deleteProfile` (answer the question when the
+  client asks; otherwise `confirm: true`) keeps the folder
   (`profileDeleted` absent); a new launch with the same `profile` reads the stored value back. close_debug_browser with
   `deleteProfile: true` deletes the folder.
 - **Placement.** Launch with `placement: {"snap": "left_half"}`: `placement.finalBounds` is the left half of the monitor's
@@ -3307,7 +3308,8 @@ on both protocol paths). Its elicitation handler takes the
 input gate (`InputGate.TryEnterAsync`) while the question is open: a tool that asked while holding the gate would
 fail it after 5 seconds instead of blocking every input call. `Contract/UserConfirmationFailClosedContractTests` calls
 every tool that asks (kill_process, close_window with `force`, close_windows_batch, close_application,
-close_debug_browser, launch_application with `runAsAdmin`, apply_layout of an agent-written layout that launches, and
+close_debug_browser on a browser of an earlier run (its own with a temporary profile is closed without a question,
+roadmap M7.15), launch_application with `runAsAdmin`, apply_layout of an agent-written layout that launches, and
 get_clipboard) once with a user who does not answer before a short answer timeout and once with a client that fails
 to ask: each must refuse and do nothing, also with the model's `confirm: true`, and a yes that comes after the
 deadline does not count.

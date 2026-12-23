@@ -1,3 +1,7 @@
+using System.Text.Json;
+using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
 using Helmsman.Infrastructure;
 using Helmsman.Tools;
 
@@ -6,8 +10,8 @@ namespace Helmsman.Tests.Unit.Tools;
 /// <summary>
 /// The tool layer of the debug browser's lifecycle (roadmap M5.4): launch_browser_with_debug's profile, reuseIfRunning
 /// and placement, checked before anything is launched, and close_debug_browser's arguments, refusals, confirm fallback and
-/// gate. The lifecycle, placement and monitors are mocks; the elicitation path is covered over MCP by
-/// UserConfirmationContractTests.
+/// gate, and which browsers it closes without a confirmation (M7.15). The lifecycle, placement and monitors are mocks; the
+/// user's answers to the question are covered over MCP by UserConfirmationContractTests.
 /// </summary>
 public class BrowserReadingToolsDebugLifecycleTests
 {
@@ -270,15 +274,109 @@ public class BrowserReadingToolsDebugLifecycleTests
             It.IsAny<Func<CancellationToken, Task<IDisposable>>>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    [Fact]
-    public async Task Close_WithoutConfirm_WhenTheUserCannotBeAsked_IsConfirmationRequired()
+    /// <summary>
+    /// The browsers that still need the user's yes (M7.15): every one but a browser this server process started with a
+    /// temporary profile. Whether this server started it, its profile kind, and whether the profile is deleted.
+    /// </summary>
+    public static TheoryData<bool, DebugProfileKind, bool> BrowsersThatNeedConfirmation => new()
     {
-        var result = await CreateSut().CloseDebugBrowser(4321);
+        { true, DebugProfileKind.Named, false },
+        { true, DebugProfileKind.Named, true },
+        { true, DebugProfileKind.Custom, false },
+        { false, DebugProfileKind.Temporary, true },
+        { false, DebugProfileKind.Named, false }
+    };
 
-        result.ErrorCode.Should().Be(nameof(ProcessErrorCode.ConfirmationRequired));
-        result.ProfileKind.Should().Be("temporary");
+    private void TheCheckedBrowserIs(bool startedByServer, DebugProfileKind kind, bool deletesProfile) =>
+        _lifecycle.Setup(l => l.CheckClose(It.IsAny<int?>(), It.IsAny<int?>(), It.IsAny<bool>()))
+            .Returns(new DebugBrowserCloseCheck(
+                Target with { StartedByServer = startedByServer, ProfileKind = kind, DeletesProfile = deletesProfile }, null));
+
+    /// <summary>
+    /// A server whose client can ask the user (it declares form elicitation) and the requests it sent to the client. No
+    /// client is behind it: a question fails, which the tool must read as no confirmation.
+    /// </summary>
+    private static (Mock<McpServer> Server, List<string> Sent) ServerThatCanAsk()
+    {
+        var sent = new List<string>();
+        var server = new Mock<McpServer>();
+        server.Setup(s => s.ClientCapabilities)
+            .Returns(JsonSerializer.Deserialize<ClientCapabilities>("""{ "elicitation": {} }""", McpJsonUtilities.DefaultOptions));
+        server.Setup(s => s.SendRequestAsync(It.IsAny<JsonRpcRequest>(), It.IsAny<CancellationToken>()))
+            .Callback((JsonRpcRequest request, CancellationToken _) => sent.Add(request.Method))
+            .ThrowsAsync(new InvalidOperationException("No client is connected."));
+        return (server, sent);
+    }
+
+    private void VerifyNothingClosed() =>
         _lifecycle.Verify(l => l.CloseAsync(It.IsAny<DebugBrowserCloseTarget>(), It.IsAny<TimeSpan>(),
             It.IsAny<Func<CancellationToken, Task<IDisposable>>>(), It.IsAny<CancellationToken>()), Times.Never);
+
+    [Fact]
+    public async Task Close_OfABrowserThisServerStartedWithATemporaryProfile_NeedsNoConfirm()
+    {
+        // Act - no confirm, and a client that cannot ask: the server started this browser itself, with a new, empty profile
+        var result = await CreateSut().CloseDebugBrowser(4321);
+
+        // Assert
+        result.Success.Should().BeTrue(result.Error);
+        result.ProfileDeleted.Should().BeTrue();
+        _lifecycle.Verify(l => l.CloseAsync(Target, TimeSpan.FromSeconds(5), It.IsAny<Func<CancellationToken, Task<IDisposable>>>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Close_OfABrowserThisServerStartedWithATemporaryProfile_OnAClientThatCanAsk_AsksNothing()
+    {
+        // Arrange
+        var (server, sent) = ServerThatCanAsk();
+        UserConfirmation.CanAsk(server.Object).Should().BeTrue("the test is about a client that can ask");
+
+        // Act
+        var result = await CreateSut().CloseDebugBrowser(4321, server: server.Object);
+
+        // Assert
+        result.Success.Should().BeTrue(result.Error);
+        sent.Should().BeEmpty("the user is not asked about a browser the server started with a throwaway profile");
+        _lifecycle.Verify(l => l.CloseAsync(Target, It.IsAny<TimeSpan>(), It.IsAny<Func<CancellationToken, Task<IDisposable>>>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [MemberData(nameof(BrowsersThatNeedConfirmation))]
+    public async Task Close_OfAnyOtherBrowser_WithoutConfirm_WhenTheUserCannotBeAsked_IsConfirmationRequired(
+        bool startedByServer, DebugProfileKind kind, bool deletesProfile)
+    {
+        // Arrange - a named profile or a userDataDir may hold the user's sign-ins, and a browser this server process did not
+        // start (an earlier run's) is known only by its command line
+        TheCheckedBrowserIs(startedByServer, kind, deletesProfile);
+
+        // Act
+        var result = await CreateSut().CloseDebugBrowser(4321);
+
+        // Assert
+        result.ErrorCode.Should().Be(nameof(ProcessErrorCode.ConfirmationRequired));
+        result.ProfileKind.Should().Be(kind.ToWireName());
+        VerifyNothingClosed();
+    }
+
+    [Theory]
+    [MemberData(nameof(BrowsersThatNeedConfirmation))]
+    public async Task Close_OfAnyOtherBrowser_OnAClientThatCanAsk_StillAsksTheUser(
+        bool startedByServer, DebugProfileKind kind, bool deletesProfile)
+    {
+        // Arrange
+        TheCheckedBrowserIs(startedByServer, kind, deletesProfile);
+        var (server, sent) = ServerThatCanAsk();
+
+        // Act - the model's confirm=true does not stand in for the user's answer
+        var result = await CreateSut().CloseDebugBrowser(4321, confirm: true, server: server.Object);
+
+        // Assert - the question went out, and with no answer nothing was closed
+        sent.Should().Equal(RequestMethods.ElicitationCreate);
+        result.ErrorCode.Should().Be(nameof(ProcessErrorCode.ConfirmationDeclined));
+        result.Error.Should().Contain("could not be asked").And.Contain("still running");
+        VerifyNothingClosed();
     }
 
     [Fact]
