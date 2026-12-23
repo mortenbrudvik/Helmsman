@@ -42,9 +42,12 @@ public interface IInputSimulationService
     /// press_keys (roadmap M4.3): structured chords such as 'ctrl+shift+t', ['ctrl','shift','t'] or 'tab*3 enter'
     /// (<see cref="PressKeysParser"/>), mapped with the target window's keyboard layout and sent exactly as send_keys sends
     /// its keys: the pause chord is refused, the guard checks every chord first (DestructiveChordNeedsTarget,
-    /// KeysAfterFocusChange), and each batch is checked again before it is sent. Without holdMs and delayBetweenMs every
-    /// press goes in one batch; with holdMs a chord's keys stay down that long, within this call only. KeysSent counts the
-    /// presses sent.
+    /// KeysAfterFocusChange), and each batch is checked again before it is sent. Every press is a batch of its own, a chord
+    /// with its modifiers, so the window in front is read again before each (roadmap M7.14); with holdMs a chord's keys stay
+    /// down that long, within this call only. KeysSent counts the presses sent. After a press that can close a window (Esc,
+    /// Enter, Alt+F4, Ctrl+F4, Ctrl+W) with more to come, into a window that has an owner, the call waits up to
+    /// <see cref="InputSimulationService.ReceiverCloseWait"/> for that window to leave the front, and then stops
+    /// (TargetLostFocus) instead of sending the rest to the window behind it.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">repeat, holdMs or delayBetweenMs is out of range.</exception>
     /// <exception cref="ArgumentException">The presses would take longer than <see cref="InputSimulationService.MaxPressKeysDurationMs"/>.</exception>
@@ -153,7 +156,8 @@ public interface IInputSimulationService
     /// <param name="delayMs">
     /// Milliseconds to wait between keys (0 to <see cref="InputSimulationService.MaxSendKeysDelayMs"/>), each key a SendInput
     /// batch of its own; 0 sends them in batches of whole keys of at most <see cref="InputSimulationService.SendKeysBatchSize"/>
-    /// key-downs (a key with more, such as a long group, goes whole and alone), each checked again right before it.
+    /// key-downs (a key with more, such as a long group, goes whole and alone), each checked again right before it. A batch
+    /// ends after a key that can close a window when more follow (roadmap M7.14, as press_keys).
     /// </param>
     /// <param name="cancellationToken">The request's token: cancelling it stops the keys between batches.</param>
     Task<SendKeysResult> SendKeysAsync(string keys, InputTarget target, bool releaseHeldModifiers, int delayMs, CancellationToken cancellationToken);

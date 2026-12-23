@@ -2,8 +2,8 @@ namespace Helmsman.Tests.Unit.Services;
 
 /// <summary>
 /// press_keys (roadmap M4.3) through the input service: its chords go through send_keys' guarded path (the guard sees every
-/// chord first, the pause chord is refused), all in one batch without waits, one batch per press with delayBetweenMs, and
-/// with holdMs the keys stay down that long and are released whatever stops the call. The native input layer is
+/// chord first, the pause chord is refused), one batch per press with the window checked again before each (roadmap M7.14),
+/// and with holdMs the keys stay down that long and are released whatever stops the call. The native input layer is
 /// <see cref="FakeInputWrapper"/>, the layout the fake US layout and the guard a mock, so nothing reaches the desktop.
 /// </summary>
 public class InputSimulationServicePressKeysTests
@@ -51,12 +51,15 @@ public class InputSimulationServicePressKeysTests
     }
 
     [Fact]
-    public async Task PressKeys_ASequenceWithoutWaits_IsOneBatch_AndCountsEveryPress()
+    public async Task PressKeys_ASequenceWithoutWaits_IsOneBatchPerPress_EachCheckedAgain_AndCountsEveryPress()
     {
+        // One batch for all the presses until M7.14: a press that closed the window let the rest reach the window behind it
         var result = await CreateSut().PressKeysAsync(KeyList.Of("tab*3 enter"), 2, 0, 0, Notepad);
 
+        result.Success.Should().BeTrue(result.Error);
         result.KeysSent.Should().Be(8);
-        _input.Batches.Should().ContainSingle().Which.Should().HaveCount(16);
+        _input.Batches.Should().HaveCount(8).And.OnlyContain(batch => batch.Count == 2);
+        _guard.Verify(g => g.RecheckKeyboard(It.IsAny<InputGuardResult>()), Times.Exactly(8));
     }
 
     [Fact]

@@ -522,7 +522,7 @@ public class InputSimulationTools
         int repeat = 1,
         [Description("Milliseconds each chord's keys stay down before they are released, 0-5000. Default: 0")]
         int holdMs = 0,
-        [Description("Milliseconds between presses, 0-1000 (default 0: one batch). presses x (holdMs + delayBetweenMs) is at most 10000")]
+        [Description("Milliseconds between presses, 0-1000 (default 0). presses x (holdMs + delayBetweenMs) is at most 10000")]
         int delayBetweenMs = 0,
         [Description(KeyboardWindowHandleDescription)]
         long? windowHandle = null,

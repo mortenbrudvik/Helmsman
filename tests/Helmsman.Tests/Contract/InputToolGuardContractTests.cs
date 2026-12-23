@@ -32,7 +32,11 @@ public class InputToolGuardContractTests
     private readonly Mock<IHostGuard> _hostGuard = new();
     private readonly Mock<INativeThreadInputWrapper> _threads = new();
     private readonly Mock<INativeSystemInfoWrapper> _systemInfo = new();
+    private readonly ManualClock _clock = new();
     private nint _inFront;
+
+    /// <summary>Run by the input service's waits, which only move <see cref="_clock"/>: what the application does meanwhile.</summary>
+    private Action<TimeSpan>? _whileWaiting;
 
     public InputToolGuardContractTests()
     {
@@ -104,7 +108,17 @@ public class InputToolGuardContractTests
         var session = new InputSession(_input.Object);
         var service = new InputSimulationService(monitors.Object, _input.Object, guard, session, Permissive.PasteGuard,
             Permissive.Takeover, hitTest: _hitTest.Object, systemInfo: _systemInfo.Object, pasteClipboard: pasteClipboard,
-            pasteSettleTime: TimeSpan.Zero);
+            pasteSettleTime: TimeSpan.Zero)
+        {
+            // No test sleeps: the service's waits (delayMs, and the wait after a key that can close a dialog) move this clock
+            Clock = _clock,
+            Delay = (wait, _) =>
+            {
+                _clock.Advance(wait);
+                _whileWaiting?.Invoke(wait);
+                return Task.CompletedTask;
+            }
+        };
         return InProcessMcpServer.StartAsync(
             [],
             builder =>
@@ -727,6 +741,158 @@ public class InputToolGuardContractTests
         payload.GetProperty("warnings").EnumerateArray().Select(w => w.GetString()).Should()
             .Contain($"{KeyWarnings.SentToDialogInFront}: {SentToDialog("keys")}");
         _foreground.Verify(f => f.EnsureForeground(It.IsAny<nint>(), It.IsAny<int>()), Times.Never);
+    }
+
+    /// <summary>
+    /// Find and Replace closes 30 ms after SendInput took an Esc, as an application does: some time after the call that
+    /// sent the key returned. The document behind it comes to the front.
+    /// </summary>
+    private void TheDialogClosesOnEsc()
+    {
+        TimeSpan? closesIn = null;
+        _input.Setup(i => i.SendInput(It.IsAny<IReadOnlyList<InputEvent>>()))
+            .Returns((IReadOnlyList<InputEvent> events) =>
+            {
+                if (_inFront == FindBox && events.Any(e => e.Code == 0x1B && (e.Flags & 0x0002) == 0))
+                {
+                    closesIn = TimeSpan.FromMilliseconds(30);
+                }
+
+                return (uint)events.Count;
+            });
+        _whileWaiting = waited =>
+        {
+            closesIn -= waited;
+            if (closesIn <= TimeSpan.Zero)
+            {
+                _inFront = Notepad;
+                closesIn = null;
+            }
+        };
+    }
+
+    private int KeysPressed(ushort virtualKey) => _input.Invocations
+        .Where(i => i.Method.Name == nameof(INativeInputWrapper.SendInput))
+        .SelectMany(i => (IReadOnlyList<InputEvent>)i.Arguments[0])
+        .Count(e => e.Kind == InputEventKind.VirtualKey && e.Code == virtualKey && (e.Flags & 0x0002) == 0);
+
+    [Theory]
+    [InlineData("press_keys", "esc a")]
+    [InlineData("send_keys", "{ESC}a")]
+    public async Task KeyTools_WithWindowHandle_TheDialogOfItsApplicationClosesOnEsc_TheKeysAfterEscAreNotSentToTheWindowBehindIt(
+        string tool, string keys)
+    {
+        // Arrange - roadmap M7.14, seen on Word: Esc closed Find and Replace, "a" was typed into the document, and the
+        // result reported success with the dialog as receivingWindow
+        ApplicationDialogInFront();
+        TheDialogClosesOnEsc();
+        await using var server = await StartServerAsync();
+
+        // Act
+        var payload = ParsePayload(await server.CallToolAsync(tool, new Dictionary<string, object?>
+        {
+            ["keys"] = keys,
+            ["windowHandle"] = (long)Notepad
+        }));
+
+        // Assert - not a success: one key went out, to the dialog; the document is in front now, and "a" was not sent
+        payload.GetProperty("success").GetBoolean().Should().BeFalse();
+        payload.GetProperty("errorCode").GetString().Should().Be(nameof(InputErrorCode.TargetLostFocus));
+        payload.GetProperty("keysSent").GetInt32().Should().Be(1);
+        payload.GetProperty("receivingWindow").GetProperty("handle").GetInt64().Should().Be(FindBox);
+        payload.GetProperty("foregroundAfter").GetProperty("handle").GetInt64().Should().Be(Notepad);
+        payload.GetProperty("error").GetString().Should().Be(
+            "Sending stopped after 1 of 2 keys, which went to 'Find and Replace' (notepad). The foreground " +
+            $"window changed: 'Untitled - Notepad' (notepad, handle {Notepad}) is in front now, not 'Find and Replace' (notepad, " +
+            $"handle {FindBox}) or a window it owns. Nothing more was sent. Check which window you mean, then send what is left " +
+            "in a new call with its windowHandle.");
+        payload.GetProperty("warnings").EnumerateArray().Select(w => w.GetString()).Should()
+            .Contain($"{KeyWarnings.SentToDialogInFront}: {SentToDialog("keys")}");
+        KeysPressed(0x1B).Should().Be(1);
+        KeysPressed('A').Should().Be(0);
+        _clock.GetTimestamp().Should().Be(TimeSpan.FromMilliseconds(30).Ticks, "the wait ends when the dialog is gone");
+        _foreground.Verify(f => f.EnsureForeground(It.IsAny<nint>(), It.IsAny<int>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task PressKeys_WithWindowHandle_TheDialogOfItsApplicationStaysOpenOnEsc_SendsEveryKeyToIt()
+    {
+        // Arrange - this dialog does not close on Esc
+        ApplicationDialogInFront();
+        await using var server = await StartServerAsync();
+
+        // Act
+        var payload = ParsePayload(await server.CallToolAsync("press_keys", new Dictionary<string, object?>
+        {
+            ["keys"] = "esc a",
+            ["windowHandle"] = (long)Notepad
+        }));
+
+        // Assert - as before, after one bounded wait
+        payload.GetProperty("success").GetBoolean().Should().BeTrue();
+        payload.GetProperty("keysSent").GetInt32().Should().Be(2);
+        payload.GetProperty("receivingWindow").GetProperty("handle").GetInt64().Should().Be(FindBox);
+        KeysPressed('A').Should().Be(1);
+        _clock.GetTimestamp().Should().Be(InputSimulationService.ReceiverCloseWait.Ticks);
+    }
+
+    [Fact]
+    public async Task PressKeys_WithWindowHandle_IntoTheWindowItself_EscAndEnterAmongTheKeys_WaitsForNothing()
+    {
+        // Arrange - the ordinary case: the named window gets the keys, and nothing owns it
+        _inFront = Terminal;
+        await using var server = await StartServerAsync();
+
+        // Act
+        var payload = ParsePayload(await server.CallToolAsync("press_keys", new Dictionary<string, object?>
+        {
+            ["keys"] = "esc a enter b",
+            ["windowHandle"] = (long)Notepad
+        }));
+
+        // Assert
+        payload.GetProperty("success").GetBoolean().Should().BeTrue();
+        payload.GetProperty("keysSent").GetInt32().Should().Be(4);
+        payload.GetProperty("receivingWindow").GetProperty("handle").GetInt64().Should().Be(Notepad);
+        _clock.GetTimestamp().Should().Be(0);
+    }
+
+    [Fact]
+    public async Task RunSteps_AStepWhoseKeysStopWhenTheDialogCloses_FailsTheRunThere_AndTheStepsAfterItAreNotRun()
+    {
+        // Arrange - the run is on the document, Find and Replace is in front and closes on the first step's Esc
+        ApplicationDialogInFront();
+        TheDialogClosesOnEsc();
+        _windowService.Setup(s => s.GetForegroundWindow()).Returns(() => _windowService.Object.GetWindowInfo(_inFront));
+        await using var server = await StartServerAsync(runSteps: true);
+
+        // Act
+        var result = await server.CallToolAsync("run_steps", new Dictionary<string, object?>
+        {
+            ["window"] = new Dictionary<string, object?> { ["handle"] = (long)Notepad },
+            ["steps"] = JsonSerializer.Deserialize<JsonElement>("""
+                [
+                  { "tool": "press_keys", "args": { "keys": "esc a" } },
+                  { "tool": "type_text", "args": { "text": "needle", "method": "unicode" } }
+                ]
+                """)
+        });
+
+        // Assert - reported as any failed step: the run stops there with the step's own result
+        var text = result.Content.OfType<TextContentBlock>().Single().Text;
+        result.IsError.Should().BeTrue(text);
+        var run = JsonDocument.Parse(text).RootElement;
+        run.GetProperty("stoppedBy").GetString().Should().Be("stepFailed");
+        run.GetProperty("errorCode").GetString().Should().Be(nameof(InputErrorCode.TargetLostFocus));
+        var steps = run.GetProperty("steps");
+        steps.EnumerateArray().Select(s => s.GetProperty("status").GetString()).Should().Equal("failed", "skipped");
+        var stopped = steps[0].GetProperty("result");
+        stopped.GetProperty("errorCode").GetString().Should().Be(nameof(InputErrorCode.TargetLostFocus));
+        stopped.GetProperty("keysSent").GetInt32().Should().Be(1);
+        stopped.GetProperty("receivingWindow").GetProperty("handle").GetInt64().Should().Be(FindBox);
+        KeysPressed('A').Should().Be(0);
+        _input.Invocations.Where(i => i.Method.Name == nameof(INativeInputWrapper.SendInput))
+            .SelectMany(i => (IReadOnlyList<InputEvent>)i.Arguments[0]).Should().NotContain(e => e.Kind == InputEventKind.Unicode);
     }
 
     [Theory]

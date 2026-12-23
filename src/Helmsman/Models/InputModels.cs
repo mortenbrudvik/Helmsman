@@ -461,8 +461,10 @@ public enum InputErrorCode
     BlockedByModal = 23,
 
     /// <summary>
-    /// type_text: the foreground window changed to a window outside the target while typing, so typing
-    /// stopped; CharactersTyped says how much was typed before.
+    /// type_text, send_keys, press_keys: the foreground window changed while the call was sending, to a window that is
+    /// not the one that received the first of it or a window that one owns, so sending stopped; CharactersTyped (KeysSent)
+    /// says how much was sent before, ReceivingWindow where it went and ForegroundAfter what is in front now. Also when a
+    /// key of the call closed the dialog that received it (roadmap M7.14): the rest is not sent to the window behind it.
     /// </summary>
     TargetLostFocus = 24,
 

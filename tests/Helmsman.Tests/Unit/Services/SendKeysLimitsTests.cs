@@ -358,13 +358,14 @@ public class SendKeysLimitsTests
     #region press_keys
 
     [Fact]
-    public async Task PressKeys_WithoutWaits_StaysOneBatch()
+    public async Task PressKeys_WithoutWaits_IsOneBatchPerPress()
     {
-        // press_keys is bounded by its own 200 presses
+        // press_keys is bounded by its own 200 presses; each is checked before it goes out (roadmap M7.14)
         var result = await CreateSut().PressKeysAsync(KeyList.Of("tab*100 enter*100"), 1, 0, 0, InputTarget.None);
 
         result.Success.Should().BeTrue(result.Error);
-        _input.Batches.Should().ContainSingle();
+        result.KeysSent.Should().Be(200);
+        _input.Batches.Should().HaveCount(200);
     }
 
     #endregion

@@ -193,13 +193,13 @@ public sealed class InputTargetGuard : IInputTargetGuard
 
             if (!dialogInFront)
             {
-                return InputGuardResult.Allow(target, foreground, receiving.Summary, anchor: handle);
+                return Approve(target, foreground, receiving.Summary, anchor: handle);
             }
 
             // Later batches stay with the dialog, so that all the keys of the call go to the window the result names: when it
             // closes and the target comes to the front, the call stops (TargetLostFocus)
             var what = kind == KeyboardInputKind.Text ? "text" : "keys";
-            return InputGuardResult.Allow(target, foreground, receiving.Summary, anchor: foreground) with
+            return Approve(target, foreground, receiving.Summary, anchor: foreground) with
             {
                 Warning = $"{Name(receiving.Summary)}, a dialog of the same application, was in front of window {handle}, so the " +
                           $"{what} went to that dialog and window {handle} was not brought to the front. To send {what} to " +
@@ -228,8 +228,18 @@ public sealed class InputTargetGuard : IInputTargetGuard
             return MenuRefusal(target, window);
         }
 
-        return InputGuardResult.Allow(target, current, window.Summary, anchor: current);
+        return Approve(target, current, window.Summary, anchor: current);
     }
+
+    /// <summary>
+    /// Keys may go to <paramref name="receiving"/>, the foreground window. Says whether another window owns it
+    /// (<see cref="InputGuardResult.ReceivingIsOwned"/>, roadmap M7.14): a dialog, which a key such as Esc or Enter can close.
+    /// </summary>
+    private InputGuardResult Approve(InputTarget target, nint receiving, WindowSummary receivingWindow, nint anchor) =>
+        InputGuardResult.Allow(target, receiving, receivingWindow, anchor) with
+        {
+            ReceivingIsOwned = _windows.GetWindow(receiving, NativeEnums.GW_OWNER) != nint.Zero
+        };
 
     public InputGuardResult RecheckKeyboard(InputGuardResult approved)
     {
@@ -238,6 +248,15 @@ public sealed class InputTargetGuard : IInputTargetGuard
         // What the first check said about where the keys went stays true for the whole call, also when it stops here
         var result = Recheck(approved);
         return approved.Warning == null || ReferenceEquals(result, approved) ? result : result with { Warning = approved.Warning };
+    }
+
+    public bool ReceiverLeftFront(InputGuardResult approved)
+    {
+        ArgumentNullException.ThrowIfNull(approved);
+
+        // One read, no window described: this is asked every few milliseconds while the input service waits
+        var foreground = _windows.GetForegroundWindow();
+        return foreground != nint.Zero && foreground != approved.Receiving;
     }
 
     private InputGuardResult Recheck(InputGuardResult approved)
@@ -262,13 +281,18 @@ public sealed class InputTargetGuard : IInputTargetGuard
             return approved;
         }
 
-        // Another window is in front: carry on only into a window of the same target (a dialog it opened)
-        if (foreground == nint.Zero || approved.Anchor == nint.Zero || !_foreground.IsInFront(approved.Anchor))
+        // Another window is in front: carry on only into a window of the same target that the window the keys went to owns
+        // (a dialog it opened). Not into the window behind it (roadmap M7.14): when the dialog that got the keys closes, its
+        // owner comes to the front, and that can be the target itself. The result names one receiving window, and the keys
+        // after a key that closed it (Esc, then a letter) were not written for the window behind.
+        if (foreground == nint.Zero || approved.Anchor == nint.Zero || !_foreground.IsInFront(approved.Anchor) ||
+            !WindowOwnerChain.IsOwnedBy(_windows, foreground, approved.Receiving))
         {
             var front = foreground == nint.Zero ? null : Describe(foreground);
             return InputGuardResult.Refuse(InputErrorCode.TargetLostFocus,
                 $"The foreground window changed: {Name(front)} is in front now, not {Name(approved.ReceivingWindow)} " +
-                "or a window it owns. Nothing more was sent.",
+                "or a window it owns. Nothing more was sent. Check which window you mean, then send what is left in a new " +
+                "call with its windowHandle.",
                 approved.Target, approved.ReceivingWindow);
         }
 
@@ -285,7 +309,7 @@ public sealed class InputTargetGuard : IInputTargetGuard
             return ModalRefusal(approved.Target, window, "Nothing more was sent.");
         }
 
-        return InputGuardResult.Allow(approved.Target, foreground, window.Summary, approved.Anchor);
+        return Approve(approved.Target, foreground, window.Summary, approved.Anchor);
     }
 
     public InputGuardResult CheckMouse(int x, int y, InputTarget target)

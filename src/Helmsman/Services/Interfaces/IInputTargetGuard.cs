@@ -34,8 +34,7 @@ public enum KeyboardInputKind
 /// (<c>WindowOwnerChain.IsApplicationDialogOf</c>: Word's Find and Replace over a document), the target is not brought to the
 /// front: the keys go to that dialog, which passes the same checks, and the result says so (<see cref="InputGuardResult.Warning"/>).
 /// A destructive chord is refused there (DestructiveChordNeedsTarget), after the dialog's own refusals: the caller named
-/// the target, not the dialog. The later batches of the call stay with the dialog and the windows it owns, not with the
-/// target. Only when nothing owns the target's top-level window and both windows are on screen (visible, not minimized,
+/// the target, not the dialog. Only when nothing owns the target's top-level window and both windows are on screen (visible, not minimized,
 /// not cloaked), and not for the agent's host as target or for keys meant for one element
 /// (<see cref="InputTarget.FocusRecheck"/>): any other target is brought to the front, or refused, as before.</item>
 /// <item>type_text only: TargetInMenuMode when a menu is active in the receiving window.</item>
@@ -44,7 +43,10 @@ public enum KeyboardInputKind
 /// window of its thread that passes the same rules (a menu's owner), is fine. A capture that cannot be read (the
 /// thread or its GUI state is gone) fails closed with MouseInUse too.</item>
 /// </list>
-/// The re-checks before later batches are cheap while the receiving window stays the same.
+/// The later batches of a keyboard call stay with the window that received its first batch and the windows that
+/// window owns (roadmap M7.14): when it closes and the window behind it comes to the front, the call stops
+/// (TargetLostFocus), also when that window is the target, since keys written for a dialog are not keys for the
+/// window behind it. The re-checks before later batches are cheap while the receiving window stays the same.
 /// </summary>
 /// <remarks>
 /// Owned dialogs count as part of their owner by the owner chain (<c>WindowOwnerChain</c>), as in
@@ -66,11 +68,26 @@ public interface IInputTargetGuard
 
     /// <summary>
     /// Checks again right before every batch of the same call. Allowed while the foreground window is the one
-    /// <paramref name="approved"/> named, or another window of the anchor (a modeless dialog it opened) that
-    /// passes the window checks. A modal dialog that opened over the anchor or over the window that got the
-    /// keys is BlockedByModal; any other window is TargetLostFocus. Reads only.
+    /// <paramref name="approved"/> named, or a window of the anchor that the window <paramref name="approved"/> named
+    /// owns (a modeless dialog it opened) and that passes the window checks. A modal dialog that opened over the anchor
+    /// or over the window that got the keys is BlockedByModal; any other window is TargetLostFocus, the window behind a
+    /// dialog that got the keys and then closed included, also when that window is the target (roadmap M7.14): the result
+    /// names one receiving window, so the keys after the change are not sent on to another. Reads only.
     /// </summary>
     InputGuardResult RecheckKeyboard(InputGuardResult approved);
+
+    /// <summary>
+    /// True when another window than the one <paramref name="approved"/> named is the foreground window now; false while
+    /// that window is in front, and while no window is (the moment between a window closing and the next one coming to
+    /// the front). The input service asks this while it waits, for a short bounded time, after a key that commonly closes
+    /// a dialog (roadmap M7.14): the application closes the dialog some time after SendInput returns, and the keys after
+    /// it must not be sent before <see cref="RecheckKeyboard"/> can see the change. One foreground read; decides nothing.
+    /// </summary>
+    bool ReceiverLeftFront(InputGuardResult approved)
+    {
+        ArgumentNullException.ThrowIfNull(approved);
+        return DescribeForeground() is { } front && (nint)front.Handle != approved.Receiving;
+    }
 
     /// <summary>
     /// Checks mouse input at a screen point before the cursor moves. A point converted from image, window or client
@@ -183,6 +200,15 @@ public sealed record InputGuardResult
     /// reach the target itself. Kept by the re-checks of the same call. Null otherwise.
     /// </summary>
     public string? Warning { get; init; }
+
+    /// <summary>
+    /// Keyboard input only: true when another window owns <see cref="Receiving"/> (GW_OWNER), as it does a dialog: the
+    /// Find and Replace of <see cref="Warning"/>, a dialog the target owns, or a target that is itself a dialog. A key such
+    /// as Esc or Enter commonly closes such a window, and the keys after it would reach the window behind it, so the input
+    /// service waits a short bounded time after such a key before it checks the window again (roadmap M7.14). False for an
+    /// unowned window, which gets no such wait.
+    /// </summary>
+    public bool ReceivingIsOwned { get; init; }
 
     /// <summary>The input may be sent to <paramref name="receiving"/>.</summary>
     public static InputGuardResult Allow(InputTarget target, nint receiving, WindowSummary? receivingWindow, nint anchor) =>

@@ -1684,10 +1684,10 @@ public class InputTargetGuardTests
     }
 
     [Fact]
-    public void RecheckKeyboard_TargetIsAModalDialog_FocusComesBackToIt_Continues()
+    public void RecheckKeyboard_TargetIsAModalDialog_FocusComesBackToIt_IsTargetLostFocus_NotBlockedByModal()
     {
         // Arrange - the target is Notepad's modal Save As dialog (Notepad is disabled); typing went into a
-        // modeless window of the dialog, then the dialog itself came back to the front
+        // modeless window of the dialog, then that window closed and the dialog itself came back to the front
         Style(Notepad, WsOverlappedWindow | WsVisible | WsDisabled);
         var help = new nint(0x260);
         Window(help, NotepadPid, "notepad", "Help", owner: NotepadDialog);
@@ -1702,9 +1702,12 @@ public class InputTargetGuardTests
         // Act
         var result = sut.RecheckKeyboard(approved);
 
-        // Assert - the dialog is the target, not a modal dialog over it
-        result.Allowed.Should().BeTrue(result.Error);
-        result.Receiving.Should().Be(NotepadDialog);
+        // Assert - the dialog is the target, not a modal dialog over it. The call still stops (roadmap M7.14, it went on
+        // before): the keys went to the window that closed, and the result names that one window
+        result.Allowed.Should().BeFalse();
+        result.ErrorCode.Should().Be(InputErrorCode.TargetLostFocus);
+        result.ReceivingWindow!.Handle.Should().Be((long)help);
+        result.Error.Should().Contain("'Save As'").And.Contain("is in front now, not 'Help'");
     }
 
     [Fact]
@@ -1722,6 +1725,125 @@ public class InputTargetGuardTests
 
         // Act & Assert - the dialog stays enabled, so its own modeless window is not a modal over it
         sut.RecheckKeyboard(approved).Allowed.Should().BeTrue();
+    }
+
+    /// <summary>The target's own modeless dialog is in front and gets the keys, as the foreground service leaves it.</summary>
+    private InputGuardResult ApprovedIntoTheDialogTheTargetOwns(InputTargetGuard sut)
+    {
+        _foreground.Setup(f => f.EnsureForeground(Notepad, It.IsAny<int>())).Returns(() =>
+        {
+            _inFront = NotepadDialog;
+            return new FocusOutcome { Target = Notepad, IsForeground = true, Method = FocusMethod.Already, ForegroundHandle = NotepadDialog };
+        });
+        var approved = sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Keys, SendKeysParser.Parse("{ESC}a"));
+        approved.Allowed.Should().BeTrue(approved.Error);
+        approved.Receiving.Should().Be(NotepadDialog);
+        return approved;
+    }
+
+    [Fact]
+    public void RecheckKeyboard_TheDialogTheTargetOwnsClosed_AndTheTargetCameToTheFront_IsTargetLostFocus()
+    {
+        // Arrange - roadmap M7.14: an Esc closed the dialog that got it. The target is in front now, and the call went on
+        // into it before, with a result that named the target for all the keys
+        var sut = CreateSut();
+        var approved = ApprovedIntoTheDialogTheTargetOwns(sut);
+        _inFront = Notepad;
+
+        // Act
+        var result = sut.RecheckKeyboard(approved);
+
+        // Assert - the window that got the keys is named, and the one in front now; and what to do
+        result.Allowed.Should().BeFalse();
+        result.ErrorCode.Should().Be(InputErrorCode.TargetLostFocus);
+        result.ReceivingWindow!.Handle.Should().Be((long)NotepadDialog);
+        result.Error.Should().Be(
+            $"The foreground window changed: 'Untitled - Notepad' (notepad, handle {Notepad}) is in front now, not 'Save As' " +
+            $"(notepad, handle {NotepadDialog}) or a window it owns. Nothing more was sent. Check which window you mean, then " +
+            "send what is left in a new call with its windowHandle.");
+    }
+
+    [Fact]
+    public void RecheckKeyboard_TheDialogTheTargetOwnsOpenedADialogOfItsOwn_ContinuesIntoIt()
+    {
+        // Arrange - downward is as before: a window the receiving window opened belongs to it
+        var sut = CreateSut();
+        var approved = ApprovedIntoTheDialogTheTargetOwns(sut);
+        var help = new nint(0x260);
+        Window(help, NotepadPid, "notepad", "Help", owner: NotepadDialog);
+        _inFront = help;
+
+        // Act
+        var result = sut.RecheckKeyboard(approved);
+
+        // Assert
+        result.Allowed.Should().BeTrue(result.Error);
+        result.Receiving.Should().Be(help);
+        result.ReceivingIsOwned.Should().BeTrue();
+    }
+
+    [Fact]
+    public void RecheckKeyboard_AnotherDialogOfTheTargetCameToTheFront_IsTargetLostFocus()
+    {
+        // Arrange - the dialog that got the keys closed, and a second dialog of the target is in front: a sibling, not a
+        // window the first one owns
+        var sut = CreateSut();
+        var approved = ApprovedIntoTheDialogTheTargetOwns(sut);
+        var other = new nint(0x260);
+        Window(other, NotepadPid, "notepad", "Replace", owner: Notepad);
+        _inFront = other;
+
+        // Act & Assert
+        sut.RecheckKeyboard(approved).ErrorCode.Should().Be(InputErrorCode.TargetLostFocus);
+    }
+
+    [Fact]
+    public void Keyboard_Approval_SaysWhetherAnotherWindowOwnsTheReceivingWindow()
+    {
+        // The input service waits a short time after Esc or Enter only for an owned window (roadmap M7.14)
+        _inFront = Terminal;
+        var sut = CreateSut();
+        sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Keys, SendKeysParser.Parse("{ESC}a")).ReceivingIsOwned.Should().BeFalse();
+
+        _inFront = Notepad;
+        sut.CheckKeyboard(InputTarget.None, KeyboardInputKind.Text, null).ReceivingIsOwned.Should().BeFalse();
+
+        _inFront = NotepadDialog;
+        sut.CheckKeyboard(InputTarget.None, KeyboardInputKind.Text, null).ReceivingIsOwned.Should().BeTrue();
+        sut.CheckKeyboard(To(NotepadDialog), KeyboardInputKind.Text, null).ReceivingIsOwned.Should().BeTrue();
+        ApprovedIntoTheDialogTheTargetOwns(sut).ReceivingIsOwned.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Keyboard_Approval_ADialogOfTheApplicationInFront_IsAnOwnedReceivingWindow()
+    {
+        ApplicationDialogInFront();
+
+        var approved = CreateSut().CheckKeyboard(To(Notepad), KeyboardInputKind.Keys, SendKeysParser.Parse("{ESC}a"));
+
+        approved.Receiving.Should().Be(FindBox);
+        approved.ReceivingIsOwned.Should().BeTrue();
+    }
+
+    [Fact]
+    public void ReceiverLeftFront_IsTrueOnlyWhenAnotherWindowIsInFront_AndReadsNothingElse()
+    {
+        // Arrange
+        ApplicationDialogInFront();
+        var sut = CreateSut();
+        var approved = sut.CheckKeyboard(To(Notepad), KeyboardInputKind.Keys, SendKeysParser.Parse("{ESC}a"));
+        _windowService.Invocations.Clear();
+
+        // Act & Assert - still in front; no window in front for a moment, while the dialog closes; then the document
+        sut.ReceiverLeftFront(approved).Should().BeFalse();
+        _inFront = nint.Zero;
+        sut.ReceiverLeftFront(approved).Should().BeFalse("the window that comes to the front is not known yet");
+        _inFront = Notepad;
+        sut.ReceiverLeftFront(approved).Should().BeTrue();
+
+        // Asked every few milliseconds while the input service waits: no window is described
+        _windowService.Verify(s => s.GetWindowInfo(It.IsAny<nint>()), Times.Never);
+        VerifyNoActivation();
     }
 
     #endregion
