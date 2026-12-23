@@ -113,8 +113,12 @@ public class InputToolGuardContractTests
                     new HostTargetConfirmation(guard, session), desktopState: desktopState));
                 if (runSteps)
                 {
-                    builder.WithServerTools(new StepSequenceTools(session, _windowService.Object, Mock.Of<IElementRegistry>(),
-                        InputGuardOptions.Default, Permissive.Takeover));
+                    // run_steps' own observe needs the desktop state read, which 4.4.0's constructor does not take
+                    builder.WithServerTools(desktopState == null
+                        ? new StepSequenceTools(session, _windowService.Object, Mock.Of<IElementRegistry>(),
+                            InputGuardOptions.Default, Permissive.Takeover)
+                        : new StepSequenceTools(session, _windowService.Object, Mock.Of<IElementRegistry>(),
+                            InputGuardOptions.Default, Permissive.Takeover, keyboardLayout: null, desktopState));
                 }
             });
     }
@@ -918,21 +922,27 @@ public class InputToolGuardContractTests
     }
 
     /// <summary>A read of <paramref name="window"/> that observe 'changes' can compare: one button, its states read.</summary>
-    private DesktopState StateOf(nint window) =>
+    /// <param name="button">The button's name.</param>
+    private DesktopState StateOf(nint window, string button = "Find Next") =>
         new(true, window, _windowService.Object.GetWindowInfo(window)!.Title, new DesktopWindow(_inFront, "in front", "notepad", NotepadPid),
             SessionLockState.Unlocked, null, null, new DesktopInputState(false), null, null, null,
-            new DesktopElements("w1e1 Button 'Find Next' @10,40 80x24", 1, false, null, ElementSearchScope.Window)
+            new DesktopElements($"w1e1 Button '{button}' @10,40 80x24", 1, false, null, ElementSearchScope.Window)
             {
                 Stamps = [new ElementStamp()]
             }, null, [new DesktopStateError("focus", "ElementNotFound", "No element has keyboard focus.")], 9);
 
     /// <summary>A desktop state service whose reads are of the window asked for (the window in front without one), listed in <paramref name="read"/>.</summary>
-    private IDesktopStateService DesktopStateReads(List<nint?> read)
+    /// <param name="button">The name of a window's button at the time of the read; null for one that never changes.</param>
+    private IDesktopStateService DesktopStateReads(List<nint?> read, Func<nint, string>? button = null)
     {
         var desktopState = new Mock<IDesktopStateService>();
         desktopState.Setup(s => s.GetStateAsync(It.IsAny<DesktopStateRequest>(), It.IsAny<CancellationToken>()))
             .Callback((DesktopStateRequest request, CancellationToken _) => read.Add(request.Window))
-            .ReturnsAsync((DesktopStateRequest request, CancellationToken _) => new DesktopStateSnapshot(StateOf(request.Window ?? _inFront), null));
+            .ReturnsAsync((DesktopStateRequest request, CancellationToken _) =>
+            {
+                var window = request.Window ?? _inFront;
+                return new DesktopStateSnapshot(button == null ? StateOf(window) : StateOf(window, button(window)), null);
+            });
         return desktopState.Object;
     }
 
@@ -1050,5 +1060,310 @@ public class InputToolGuardContractTests
             .Contain($"{KeyWarnings.SentToDialogInFront}: {SentToDialog("keys")}");
         _foreground.Verify(f => f.EnsureForeground(It.IsAny<nint>(), It.IsAny<int>()), Times.Never);
         _inFront.Should().Be(FindBox);
+    }
+
+    /// <summary>
+    /// What run_steps reads of the windows for its own observe: the window in front, and whether a window is still one.
+    /// </summary>
+    private void RunStepsReadsTheWindows()
+    {
+        _windowService.Setup(s => s.GetForegroundWindow()).Returns(() => _windowService.Object.GetWindowInfo(_inFront));
+        _windowService.Setup(s => s.IsValidWindow(It.IsAny<nint>())).Returns((nint window) => _windows.Object.IsWindow(window));
+    }
+
+    /// <summary>The dialog closes, and the document it was over comes to the front.</summary>
+    private void FindBoxCloses()
+    {
+        _windows.Setup(w => w.IsWindow(FindBox)).Returns(false);
+        _windowService.Setup(s => s.GetWindowInfo(FindBox)).Returns((WindowInfo?)null);
+        _inFront = Notepad;
+    }
+
+    /// <summary>What happens when the nth batch of input (counted from 1) has been sent.</summary>
+    private void AfterBatch(int nth, Action then)
+    {
+        var batches = 0;
+        _input.Setup(i => i.SendInput(It.IsAny<IReadOnlyList<InputEvent>>()))
+            .Returns((IReadOnlyList<InputEvent> events) =>
+            {
+                if (++batches == nth)
+                {
+                    then();
+                }
+
+                return (uint)events.Count;
+            });
+    }
+
+    private const string TextThenKeys = """
+        [
+          { "tool": "type_text", "args": { "text": "needle", "method": "unicode" } },
+          { "tool": "press_keys", "args": { "keys": "tab" } }
+        ]
+        """;
+
+    /// <summary>A run of <paramref name="steps"/> on the document with <paramref name="observe"/>, which must not be an error.</summary>
+    private static async Task<JsonElement> RunOnNotepadAsync(InProcessMcpServer server, string observe, string steps)
+    {
+        var result = await server.CallToolAsync("run_steps", new Dictionary<string, object?>
+        {
+            ["window"] = new Dictionary<string, object?> { ["handle"] = (long)Notepad },
+            ["steps"] = JsonSerializer.Deserialize<JsonElement>(steps),
+            ["observe"] = observe
+        });
+        var text = result.Content.OfType<TextContentBlock>().Single().Text;
+        result.IsError.Should().NotBe(true, text);
+        return JsonDocument.Parse(text).RootElement;
+    }
+
+    private static bool IsNullOrAbsent(JsonElement of, string property) =>
+        !of.TryGetProperty(property, out var value) || value.ValueKind == JsonValueKind.Null;
+
+    private static readonly string FindBoxName = $"'Find and Replace' (notepad, handle {FindBox})";
+
+    [Fact]
+    public async Task RunSteps_ObserveChanges_ADialogInFrontBeforeTheRun_NeverSaysUnchanged_AndObservesTheDialog()
+    {
+        // Arrange (backlog M7.13) - every step's input goes to the dialog, and nothing the reads return ever differs:
+        // compared alone, the run's window would be "changed: false"
+        ApplicationDialogInFront();
+        RunStepsReadsTheWindows();
+        var read = new List<nint?>();
+        await using var server = await StartServerAsync(runSteps: true, desktopState: DesktopStateReads(read));
+
+        // Act
+        var payload = await RunOnNotepadAsync(server, "changes", TextThenKeys);
+
+        // Assert - the run's window is compared as always, but changed is null, the note names the dialog, and the dialog
+        // is what the run observed
+        payload.GetProperty("ran").GetInt32().Should().Be(2, payload.ToString());
+        var changes = payload.GetProperty("changes");
+        IsNullOrAbsent(changes, "changed").Should().BeTrue("changed is null, not false");
+        changes.GetProperty("windowHandle").GetInt64().Should().Be(Notepad);
+        changes.GetProperty("warning").GetString().Should().StartWith("changed is null: input of the run went to " + FindBoxName)
+            .And.Contain("a dialog of the same application").And.EndWith("Observed is that dialog after the run.");
+        payload.GetProperty("observed").GetProperty("windowHandle").GetInt64().Should().Be(FindBox);
+        read.Should().Equal(Notepad, Notepad, Notepad, FindBox);
+    }
+
+    [Fact]
+    public async Task RunSteps_ObserveChanges_ADialogThatOpensDuringTheRun_ComparesWithTheDialog_AsAnyWindowThatCameToTheFront()
+    {
+        // Arrange - the document is in front; the first step's keys open the dialog, which gets the second step's text
+        ApplicationDialogInFront();
+        _inFront = Notepad;
+        RunStepsReadsTheWindows();
+        AfterBatch(1, () => _inFront = FindBox);
+        var read = new List<nint?>();
+        await using var server = await StartServerAsync(runSteps: true, desktopState: DesktopStateReads(read));
+
+        // Act
+        var payload = await RunOnNotepadAsync(server, "changes", """
+            [
+              { "tool": "press_keys", "args": { "keys": "ctrl+h" } },
+              { "tool": "type_text", "args": { "text": "needle", "method": "unicode" } }
+            ]
+            """);
+
+        // Assert - the comparison read the dialog itself, so it needs no note and no second read of the dialog
+        payload.GetProperty("ran").GetInt32().Should().Be(2, payload.ToString());
+        payload.GetProperty("steps")[1].GetProperty("result").GetProperty("warning").GetString().Should().Be(SentToDialog("text"));
+        var changes = payload.GetProperty("changes");
+        changes.GetProperty("changed").GetBoolean().Should().BeTrue();
+        changes.GetProperty("windowHandle").GetInt64().Should().Be(FindBox);
+        changes.GetProperty("windowWas").GetInt64().Should().Be(Notepad);
+        changes.GetProperty("added").GetString().Should().Contain("Find Next");
+        IsNullOrAbsent(changes, "warning").Should().BeTrue();
+        read.Should().Equal(Notepad, Notepad, null);
+    }
+
+    [Fact]
+    public async Task RunSteps_ObserveChanges_ADialogThatOpensAndClosesDuringTheRun_NeverSaysUnchanged()
+    {
+        // Arrange - the keys open the dialog, the text goes to it and the last key closes it: the run's window reads the
+        // same before and after
+        ApplicationDialogInFront();
+        _inFront = Notepad;
+        RunStepsReadsTheWindows();
+        var batches = 0;
+        _input.Setup(i => i.SendInput(It.IsAny<IReadOnlyList<InputEvent>>()))
+            .Returns((IReadOnlyList<InputEvent> events) =>
+            {
+                batches++;
+                if (batches == 1)
+                {
+                    _inFront = FindBox;
+                }
+                else if (batches == 3)
+                {
+                    FindBoxCloses();
+                }
+
+                return (uint)events.Count;
+            });
+        var read = new List<nint?>();
+        await using var server = await StartServerAsync(runSteps: true, desktopState: DesktopStateReads(read));
+
+        // Act
+        var payload = await RunOnNotepadAsync(server, "changes", """
+            [
+              { "tool": "press_keys", "args": { "keys": "ctrl+h" } },
+              { "tool": "type_text", "args": { "text": "needle", "method": "unicode" } },
+              { "tool": "press_keys", "args": { "keys": "enter" } }
+            ]
+            """);
+
+        // Assert - nothing is left to read of the dialog, and the run's window is not said to be unchanged
+        payload.GetProperty("ran").GetInt32().Should().Be(3, payload.ToString());
+        batches.Should().Be(3);
+        var changes = payload.GetProperty("changes");
+        IsNullOrAbsent(changes, "changed").Should().BeTrue("changed is null, not false");
+        changes.GetProperty("windowHandle").GetInt64().Should().Be(Notepad);
+        changes.GetProperty("warning").GetString().Should().StartWith("changed is null: input of the run went to " + FindBoxName)
+            .And.EndWith("That dialog is closed now.");
+        payload.TryGetProperty("observed", out _).Should().BeFalse("the dialog has closed");
+        read.Should().OnlyContain(window => window == Notepad);
+    }
+
+    [Fact]
+    public async Task RunSteps_ObserveChanges_TheRunsWindowChangedAndAStepWentToADialog_KeepsTheChanges_AndNamesTheDialog()
+    {
+        // Arrange - the dialog gets the input, and the document behind it shows a change too (a search hit, say)
+        ApplicationDialogInFront();
+        RunStepsReadsTheWindows();
+        var sent = false;
+        AfterBatch(1, () => sent = true);
+        var read = new List<nint?>();
+        await using var server = await StartServerAsync(runSteps: true,
+            desktopState: DesktopStateReads(read, window => window == Notepad && sent ? "Replace" : "Find Next"));
+
+        // Act
+        var payload = await RunOnNotepadAsync(server, "changes", TextThenKeys);
+
+        // Assert - the window's own changes stand, with a note that they are not the dialog's; the dialog is observed
+        var changes = payload.GetProperty("changes");
+        changes.GetProperty("changed").GetBoolean().Should().BeTrue(payload.ToString());
+        changes.GetProperty("windowHandle").GetInt64().Should().Be(Notepad);
+        changes.GetProperty("updated").GetString().Should().Contain("'Replace'").And.Contain("was 'Find Next'");
+        changes.GetProperty("warning").GetString().Should().StartWith($"The changes are of window {Notepad} only: input of the run went to " + FindBoxName)
+            .And.EndWith("Observed is that dialog after the run.");
+        payload.GetProperty("observed").GetProperty("windowHandle").GetInt64().Should().Be(FindBox);
+        read.Should().Equal(Notepad, Notepad, FindBox);
+    }
+
+    [Fact]
+    public async Task RunSteps_ObserveChanges_TheDialogClosedBeforeTheEnd_ComparesTheRunsWindow_AndSaysTheDialogIsClosed()
+    {
+        // Arrange - the dialog is in front before the run and gets both steps; the second step's key closes it
+        ApplicationDialogInFront();
+        RunStepsReadsTheWindows();
+        AfterBatch(2, FindBoxCloses);
+        var read = new List<nint?>();
+        await using var server = await StartServerAsync(runSteps: true, desktopState: DesktopStateReads(read));
+
+        // Act
+        var payload = await RunOnNotepadAsync(server, "changes", """
+            [
+              { "tool": "type_text", "args": { "text": "needle", "method": "unicode" } },
+              { "tool": "press_keys", "args": { "keys": "enter" } }
+            ]
+            """);
+
+        // Assert - the run's window is read as today (it came to the front, which is a change), the note names the dialog
+        // that got the input, and nothing is read of a dialog that is gone
+        payload.GetProperty("ran").GetInt32().Should().Be(2, payload.ToString());
+        var changes = payload.GetProperty("changes");
+        changes.GetProperty("changed").GetBoolean().Should().BeTrue();
+        changes.GetProperty("windowHandle").GetInt64().Should().Be(Notepad);
+        changes.GetProperty("foreground").GetProperty("handle").GetInt64().Should().Be(Notepad);
+        changes.GetProperty("warning").GetString().Should().StartWith($"The changes are of window {Notepad} only: input of the run went to " + FindBoxName)
+            .And.EndWith("That dialog is closed now.");
+        payload.TryGetProperty("observed", out _).Should().BeFalse("the dialog has closed");
+        read.Should().Equal(Notepad, Notepad);
+    }
+
+    [Fact]
+    public async Task RunSteps_ObserveChanges_NoDialog_ComparesTheRunsWindow_AsBefore()
+    {
+        // Arrange - the run's window is in front and gets every step
+        _inFront = Notepad;
+        RunStepsReadsTheWindows();
+        var read = new List<nint?>();
+        await using var server = await StartServerAsync(runSteps: true, desktopState: DesktopStateReads(read));
+
+        // Act
+        var payload = await RunOnNotepadAsync(server, "changes", TextThenKeys);
+
+        // Assert - changed false after a second look, no note and no observed
+        payload.GetProperty("ran").GetInt32().Should().Be(2, payload.ToString());
+        var changes = payload.GetProperty("changes");
+        changes.GetProperty("changed").GetBoolean().Should().BeFalse();
+        changes.GetProperty("windowHandle").GetInt64().Should().Be(Notepad);
+        IsNullOrAbsent(changes, "warning").Should().BeTrue();
+        payload.TryGetProperty("observed", out _).Should().BeFalse();
+        IsNullOrAbsent(payload, "warning").Should().BeTrue();
+        read.Should().Equal(Notepad, Notepad, Notepad);
+    }
+
+    [Fact]
+    public async Task RunSteps_ObserveState_ADialogThatGotTheInputAndIsStillOpen_ObservesTheDialog_AndSaysSo()
+    {
+        // Arrange
+        ApplicationDialogInFront();
+        RunStepsReadsTheWindows();
+        var read = new List<nint?>();
+        await using var server = await StartServerAsync(runSteps: true, desktopState: DesktopStateReads(read));
+
+        // Act
+        var payload = await RunOnNotepadAsync(server, "state", TextThenKeys);
+
+        // Assert - one read, of the dialog, as a single call's observe reads it
+        payload.GetProperty("observed").GetProperty("windowHandle").GetInt64().Should().Be(FindBox);
+        payload.GetProperty("warning").GetString().Should().Be(
+            $"observed is {FindBoxName}, the dialog of the same application that input of the run went to, not window {Notepad}.");
+        read.Should().Equal(FindBox);
+    }
+
+    [Fact]
+    public async Task RunSteps_ObserveState_TheDialogClosedBeforeTheEnd_ObservesTheRunsWindow()
+    {
+        // Arrange
+        ApplicationDialogInFront();
+        RunStepsReadsTheWindows();
+        AfterBatch(2, FindBoxCloses);
+        var read = new List<nint?>();
+        await using var server = await StartServerAsync(runSteps: true, desktopState: DesktopStateReads(read));
+
+        // Act
+        var payload = await RunOnNotepadAsync(server, "state", """
+            [
+              { "tool": "type_text", "args": { "text": "needle", "method": "unicode" } },
+              { "tool": "press_keys", "args": { "keys": "enter" } }
+            ]
+            """);
+
+        // Assert
+        payload.GetProperty("ran").GetInt32().Should().Be(2, payload.ToString());
+        payload.GetProperty("observed").GetProperty("windowHandle").GetInt64().Should().Be(Notepad);
+        IsNullOrAbsent(payload, "warning").Should().BeTrue();
+        read.Should().Equal(Notepad);
+    }
+
+    [Fact]
+    public async Task RunSteps_ObserveState_NoDialog_ObservesTheRunsWindow_AsBefore()
+    {
+        // Arrange
+        _inFront = Notepad;
+        RunStepsReadsTheWindows();
+        var read = new List<nint?>();
+        await using var server = await StartServerAsync(runSteps: true, desktopState: DesktopStateReads(read));
+
+        // Act
+        var payload = await RunOnNotepadAsync(server, "state", TextThenKeys);
+
+        // Assert
+        payload.GetProperty("observed").GetProperty("windowHandle").GetInt64().Should().Be(Notepad);
+        IsNullOrAbsent(payload, "warning").Should().BeTrue();
+        read.Should().Equal(Notepad);
     }
 }

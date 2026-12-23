@@ -448,6 +448,7 @@ public class InputSimulationTools
         var before = await ActionObservation.BeforeAsync(observe, target.WindowHandle, _desktopState, cancellationToken).ConfigureAwait(false);
         var result = await _inputService.TypeTextAsync(text, delayMs, target, releaseHeldModifiers, controlChars, method, cancellationToken)
             .ConfigureAwait(false);
+        NoteDialog(result.ReceivingWindow, result.SentToDialogInFront);
         return await ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow, result.SentToDialogInFront),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (typed, observed) => typed with { Observed = observed },
             _desktopState, _windowService, cancellationToken, Attempted(before, result.ErrorCode.ToString(), result.SentToDialogInFront), (typed, changes) => typed with { Changes = changes }).ConfigureAwait(false);
@@ -495,6 +496,7 @@ public class InputSimulationTools
             .ConfigureAwait(false)).Apply(target);
         var before = await ActionObservation.BeforeAsync(observe, target.WindowHandle, _desktopState, cancellationToken).ConfigureAwait(false);
         var result = await _inputService.SendKeysAsync(keys, target, releaseHeldModifiers, delayMs, cancellationToken).ConfigureAwait(false);
+        NoteDialog(result.ReceivingWindow, result.SentToDialogInFront);
         return await ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow, result.SentToDialogInFront),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (sent, observed) => sent with { Observed = observed },
             _desktopState, _windowService, cancellationToken, Attempted(before, result.ErrorCode.ToString(), result.SentToDialogInFront), (sent, changes) => sent with { Changes = changes }).ConfigureAwait(false);
@@ -564,6 +566,7 @@ public class InputSimulationTools
             throw new ToolErrorException(ToolErrorReporting.InvalidArgumentsErrorCode, $"{ex.Message} {NothingSent}");
         }
 
+        NoteDialog(result.ReceivingWindow, result.SentToDialogInFront);
         return await ActionObservation.ResultAsync(result, result.Success, Acted(target, result.ReceivingWindow, result.SentToDialogInFront),
             ActionObservation.RefusesWindow(result.ErrorCode.ToString()), observe, (pressed, observed) => pressed with { Observed = observed },
             _desktopState, _windowService, cancellationToken, Attempted(before, result.ErrorCode.ToString(), result.SentToDialogInFront), (pressed, changes) => pressed with { Changes = changes }).ConfigureAwait(false);
@@ -643,6 +646,19 @@ public class InputSimulationTools
     /// </summary>
     private static long Acted(InputTarget target, WindowSummary? receiving, bool sentToDialog) =>
         sentToDialog && receiving != null ? receiving.Handle : Acted(target, receiving);
+
+    /// <summary>
+    /// Tells the run_steps run this call is a step of, if any, that its input went to a dialog of the target's application
+    /// in front of the target (<paramref name="sentToDialog"/>), so the run's own observe does not report the window behind
+    /// the dialog as unchanged (roadmap M7.13).
+    /// </summary>
+    private static void NoteDialog(WindowSummary? receiving, bool sentToDialog)
+    {
+        if (sentToDialog)
+        {
+            DialogInputScope.Note(receiving);
+        }
+    }
 
     /// <summary>
     /// observe 'changes' after keys: <see cref="ActionObservation.Attempted"/>'s baseline, without its state when the keys
